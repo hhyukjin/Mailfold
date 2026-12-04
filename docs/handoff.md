@@ -1,0 +1,36 @@
+# Mailfold 진행 상황과 다음 할 일 (handoff)
+
+갱신: 2026-12-04 22:10 KST. 다음 세션은 이 파일부터 읽고 이어서 진행합니다.
+
+## 현재 상태
+- GitHub main = b67f444 (Mac과 같음). 테스트 179개 통과.
+- 완료: 1단계 읽기 전용 MCP(tool 5개), header cache(SQLite), 원격 MCP OAuth(비밀번호+OTP), README "이용 방법".
+- 사용 방식(사용자 결정): 실제 정리는 Mac 로컬 MCP. Claude Code에 `mailfold` stdio MCP가 local 범위(Mailfold 폴더)로 등록됨.
+- 원격 tunnel·server는 꺼 둠. 인증 파일(data/owner-auth.json, data/mailfold-auth.sqlite)은 사용자 삭제 결정 대기.
+
+## 사용자 지시 (2026-12-04 22:03 KST)
+1. 쓰기 기능 전부: 폴더 이동, 읽음·별표 표시, 휴지통 이동, 폴더(라벨) 만들기
+2. 안전 장치 전부: 대량 작업 미리 보기(plan) → 적용(apply) → 되돌리기(undo)
+3. 실제 계정 테스트는 사용자가 알려 주는 "삭제해도 되는 메일"로만. 어떤 메일을 쓸지 먼저 물어볼 것.
+4. 테스트가 끝나면 웹 UI.
+5. 사용량 제한 때문에 작게 나눠 자주 commit하고 이 파일을 계속 갱신.
+
+## 2단계 구현 순서 (설계: docs/architecture.md §4.4 Plan, §4.5 Job/Audit, §6 Provider 전략, §7 안전 장치, §8.2 tool 목록, §10.2 테스트)
+각 단계를 끝낼 때마다 commit하고 이 목록의 체크를 갱신합니다.
+
+- [ ] A. MailProvider port에 쓰기 메서드 추가 (core/ports.ts): move, setFlags(seen/flagged 추가·제거), trash, createFolder.
+      규칙: 휴지통은 서버 special-use(\Trash) 또는 MAILFOLD_ACCOUNT_<ID>_TRASH_FOLDER만. 못 찾으면 거부. EXPUNGE 절대 금지(architecture.test가 검사).
+      Gmail: 이동 = label 추가/제거(X-GM-LABELS) 또는 MOVE, 보관 = INBOX label 제거. 네이버 "보관" = 읽음 처리만, 폴더 이동 없음.
+- [ ] B. ImapProvider 구현 + fake IMAP 통합 테스트 (UIDPLUS COPYUID로 이동 후 새 UID를 기록해 undo에 사용).
+      쓰기는 EXAMINE이 아닌 SELECT 잠금으로. 연결 풀은 계정당 1개 그대로.
+- [ ] C. 단건 tool: update_messages (MessageRef ≤ 50개; move/mark/trash), create_folder. 네이버 휴지통은 trashCapVerified=false 동안 대량 금지(§6.3.1).
+- [ ] D. PlanStore(메모리 + JSONL 또는 기존 SQLite) + plan_bulk_action (필터 → UID 스냅샷 + fingerprint, TTL 30분, 최대 5000, 보호 규칙: 별표, Gmail 중요, 최근 7일) + 미리 보기 요약.
+- [ ] E. apply_plan (500 UID 배치, 20초 넘으면 jobId 반환) + get_job + AuditLog (COPYUID 매핑 저장).
+- [ ] F. undo_job (audit 기록으로 원래 폴더/flag 복구).
+- [ ] G. 실제 계정 테스트: 사용자가 지정한 메일로만, 단건 → 소량 plan/apply/undo 순서.
+- [ ] H. 웹 UI (6단계 계획): 계정·폴더·검색·통계 보기, plan 미리 보기와 apply/undo 버튼.
+
+## 작업 방식 메모
+- 코드 원본은 Mac /Users/jinhyuk/Documents/Dev/Mailfold (Remote Control로 작업). cloud 사본은 b67f444와 조금 다름(Origin 처리) — 다음 작업 전 Mac 기준으로 다시 맞출 것.
+- .env는 절대 읽거나 출력하지 않음. 메일 변경 명령은 사용자가 지정한 테스트 메일에만.
+- Mac의 자동 권한 검사가 main push와 프로그램 설치를 막을 수 있음 → 사용자 확인("푸시해") 받아 진행.
