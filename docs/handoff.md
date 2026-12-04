@@ -1,6 +1,6 @@
 # Mailfold 진행 상황과 다음 할 일 (handoff)
 
-갱신: 2026-12-05 KST (D~F 완료, G는 사용자 확인 대기). 다음 세션은 이 파일부터 읽고 이어서 진행합니다.
+갱신: 2026-12-05 KST (G 완료, 다음은 H 웹 UI). 다음 세션은 이 파일부터 읽고 이어서 진행합니다.
 
 ## 현재 상태
 - GitHub main = b67f444 (Mac과 같음). 테스트 179개 통과.
@@ -46,7 +46,17 @@
       - Gmail 전체보관함(\All)에서 move = MOVE 대신 COPY(label만 붙임). update_messages도 같음. Gmail archive undo = 전체보관함→INBOX COPY.
         → G에서 실제 Gmail로 확인할 것: (1) 전체보관함→label COPY, (2) label→전체보관함 MOVE가 label만 떼는지, (3) 휴지통→원래 폴더 MOVE.
       - 테스트: test/unit/bulk.test.ts(20), test/unit/mcp-write.test.ts(+2), test/integration/bulk-imap.test.ts(2, 처음 상태와 같음 확인).
-- [ ] G. 실제 계정 테스트: 사용자가 지정한 메일로만, 단건 → 소량 plan/apply/undo 순서.
+- [x] G. 실제 계정 테스트: 사용자가 지정한 메일로만, 단건 → 소량 plan/apply/undo 순서.
+      결과 (2026-12-05): 대상 naver1 프로모션 AliExpress (광고) 57통, gmail2 classroom 43통(gmail1에는 없음).
+      - 단건: 읽음↔안읽음, 별표↔해제, Mailfold-테스트로 이동↔복귀 모두 성공 (두 계정).
+        Gmail: 휴지통 이동↔INBOX 복귀, 보관(INBOX label 제거)↔전체보관함→INBOX(label 추가),
+        전체보관함→label 폴더 = COPY(label만 추가), label 폴더→전체보관함 MOVE = label만 제거 (메일·INBOX 유지) 확인.
+        네이버 휴지통 단건은 휴지통이 5,000통이라 안전 장치로 거부됨 (예상대로, 실험 안 함).
+      - 대량(3통씩): naver1 move/mark_read/flag, gmail2 trash/move/mark_read 모두 plan→apply→get_job→undo 후 처음 상태와 같음.
+      - 발견한 버그: Gmail은 휴지통으로 옮기면 label(\Inbox 포함)을 모두 뗌 → undo 뒤 전체보관함에만 남음(받은편지함에서 사라짐).
+        고침: trash 전에 label을 audit에 기록하고 undo 때 INBOX·사용자 label 폴더로 COPY. 영향받은 3통은 INBOX label을 다시 붙여 복구.
+        update_messages trash는 기록이 없어 Gmail 휴지통에서 꺼낼 때 INBOX로 직접 옮겨야 함 (전체보관함으로 옮기면 보관 상태).
+      - 남은 것: Mailfold-테스트 폴더(naver1, gmail2)는 비어 있고 지우지 않음. 테스트 스크립트는 저장소에 넣지 않음.
 - [ ] H. 웹 UI (6단계 계획): 계정·폴더·검색·통계 보기, plan 미리 보기와 apply/undo 버튼.
 
 ## 작업 방식 메모

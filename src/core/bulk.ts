@@ -376,8 +376,16 @@ export class BulkService {
     const folders = await p.listFolders({ withCounts: false });
     let dest: string;
     if (plan.action === "trash") {
+      // Gmail은 휴지통으로 옮기면 label(받은편지함 포함)이 모두 떨어지므로 먼저 기록해 둡니다.
+      const labels: Record<string, string[]> = {};
+      if (gmail) {
+        for (const m of await p.fetchSummaries(t.folder, t.uidValidity, uids)) {
+          const keep = (m.labels ?? []).filter((l) => l === "\\Inbox" || !l.startsWith("\\"));
+          if (keep.length) labels[String(uidOf(m))] = keep;
+        }
+      }
       const r = await p.trash(t.folder, t.uidValidity, uids);
-      this.auditMove(job, t, "move", r);
+      this.auditMove(job, t, "move", r, Object.keys(labels).length ? labels : undefined);
       return { done: r.moved.length };
     }
     if (plan.action === "archive") {
@@ -456,7 +464,32 @@ export class BulkService {
     }
     const { kind, result } = await gmailSafeMove(p, folders, target.folder, target.uidValidity, uids, e.from.folder);
     this.auditMove(job, { account: e.account, ...target }, kind, result);
+    if (e.labels && result.destinationUidValidity) await this.restoreLabels(job, p, folders, e, result);
     return result.moved.length;
+  }
+
+  /** Gmail 휴지통 되돌리기: 원래 폴더로 옮긴 뒤 기록해 둔 label을 label 폴더 COPY로 다시 붙입니다. */
+  private async restoreLabels(job: Job, p: MailProvider, folders: FolderWithCounts[], e: AuditEntry, back: MoveResult) {
+    const trashToOriginal = new Map(e.to!.uidMap.map((m) => [m.to, m.from]));
+    const byLabel = new Map<string, number[]>();
+    for (const { from: trashUid, to: newUid } of back.uidMap) {
+      const original = trashToOriginal.get(trashUid);
+      for (const label of e.labels![String(original)] ?? []) byLabel.set(label, [...(byLabel.get(label) ?? []), newUid]);
+    }
+    for (const [label, uids] of byLabel) {
+      const path = label === "\\Inbox" ? folders.find((f) => f.role === "inbox")?.path : folders.find((f) => f.path === label && f.selectable)?.path;
+      if (!path) {
+        job.notes.push(`[${e.account}] "${label}" label을 찾지 못해 ${uids.length}통에 다시 붙이지 못했습니다.`);
+        continue;
+      }
+      if (path === back.destination) continue;
+      try {
+        const r = await p.copy(back.destination, back.destinationUidValidity!, uids, path);
+        this.auditMove(job, { account: e.account, folder: back.destination, uidValidity: back.destinationUidValidity! }, "copy", r);
+      } catch (err) {
+        job.notes.push(`[${e.account}] "${label}" label을 다시 붙이지 못했습니다: ${asMailfoldError(err).message}`);
+      }
+    }
   }
 
   // ───────────────────────── 내부 ─────────────────────────
@@ -544,8 +577,9 @@ export class BulkService {
     };
   }
 
-  private auditMove(job: Job, from: { account: string; folder: string; uidValidity: string }, kind: "move" | "copy", r: MoveResult) {
+  private auditMove(job: Job, from: { account: string; folder: string; uidValidity: string }, kind: "move" | "copy", r: MoveResult, labels?: Record<string, string[]>) {
     this.audit.append({
+      ...(labels ? { labels } : {}),
       ...this.entryBase(job, from.account),
       kind,
       from: { folder: from.folder, uidValidity: from.uidValidity, uids: r.moved },

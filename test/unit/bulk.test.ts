@@ -212,6 +212,20 @@ describe("undo_job (F)", () => {
     expect(await code(bulk.undo(job.id))).toBe("VALIDATION");
   });
 
+  it("Gmail 휴지통 되돌리기: 휴지통에서 떨어진 받은편지함·사용자 label을 다시 붙인다 (실제 Gmail에서 발견)", async () => {
+    const { bulk, gmail, audit } = setup();
+    const all = (gmail as unknown as { folders: Record<string, { messages: MemMessage[] }> }).folders["[Gmail]/전체보관함"]!;
+    all.messages.forEach((m, i) => (m.labels = i === 0 ? ["\\Inbox", "수업"] : i === 1 ? ["\\Inbox"] : []));
+    const p = await bulk.plan({ action: "trash", filter: { accounts: ["gmail2"], from: ["classroom"] } });
+    const job = await bulk.apply(p.id, p.fingerprint);
+    expect(audit.byJob(job.id)[0]!.labels).toEqual({ "20": ["\\Inbox", "수업"], "21": ["\\Inbox"] });
+    const undo = await bulk.undo(job.id);
+    expect(undo.status).toBe("done");
+    expect(gmail.calls).toContain("copy:[Gmail]/전체보관함->INBOX:2");
+    expect(gmail.calls).toContain("copy:[Gmail]/전체보관함->수업:1");
+    expect(audit.byJob(undo.id).map((e) => e.kind)).toEqual(["move", "copy", "copy"]);
+  });
+
   it("읽음 처리 → 되돌리면 원래 안 읽음이던 것만 다시 안 읽음", async () => {
     const { bulk, naver } = setup();
     const before = snapshot(naver);
