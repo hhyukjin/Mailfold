@@ -272,6 +272,26 @@ export class ImapProvider implements MailProvider {
     });
   }
 
+  async copy(folder: string, uidValidity: string, uids: number[], destination: string): Promise<MoveResult> {
+    if (destination === folder) throw validationError(`[${this.config.id}] 같은 폴더("${folder}")로는 복사할 수 없습니다.`);
+    const folders = await this.listFolders();
+    const dest = folders.find((f) => f.path === destination);
+    if (!dest || !dest.selectable) throw notFoundError(`[${this.config.id}] "${destination}" 폴더가 없습니다.`, "create_folder로 먼저 만들거나 list_folders로 경로를 확인해 주세요.");
+    if (dest.role === "trash") throw validationError("휴지통으로는 복사하지 않습니다 (trash 작업을 써 주세요).");
+    return this.withWritableFolder(folder, uidValidity, async (c) => {
+      const existing = await this.existingUids(c, uids);
+      const result: MoveResult = { moved: [], destination, uidMap: [] };
+      for (const part of chunk(existing, 500)) {
+        const r = await c.messageCopy(toSequenceSet(part), destination, { uid: true });
+        if (!r) throw new MailfoldError("INTERNAL", `[${this.config.id}] "${destination}"에 복사하지 못했습니다.`, { account: this.config.id });
+        result.moved.push(...part);
+        if (r.uidValidity !== undefined) result.destinationUidValidity = String(r.uidValidity);
+        for (const [from, to] of r.uidMap ?? []) result.uidMap.push({ from, to });
+      }
+      return result;
+    });
+  }
+
   async createFolder(path: string): Promise<CreateFolderResult> {
     const name = path.trim();
     if (!name) throw validationError("폴더 이름이 비어 있습니다.");

@@ -5,6 +5,7 @@
  * - 한 계정이 실패해도 나머지 결과는 돌려주고, 실패는 partial에 적습니다.
  * - 메일 본문은 get_message에서만 가져오고, 검색·통계는 header만 씁니다.
  */
+import { gmailSafeMove } from "./bulk.js";
 import { asMailfoldError, MailfoldError, notFoundError, unsupportedError, validationError } from "./errors.js";
 import { normalizeFilter, type Filter } from "./filter.js";
 import { decodeMessageRef, encodeMessageRef, type MessageRef } from "./message-ref.js";
@@ -314,8 +315,12 @@ export class MailService {
         return flags({ flagged: true });
       case "unflag":
         return flags({ flagged: false });
-      case "move":
-        return moved(await provider.move(ref.mailbox, ref.uidValidity, uids, destination!));
+      case "move": {
+        // Gmail 전체보관함에 있는 메일은 옮기지 않고 label만 붙입니다 (gmailSafeMove).
+        const r = await gmailSafeMove(provider, await provider.listFolders(), ref.mailbox, ref.uidValidity, uids, destination!);
+        if (r.kind === "copy") notes.push("Gmail 전체보관함의 메일이라 옮기지 않고 label만 붙였습니다 (전체보관함에는 그대로 남음).");
+        return moved(r.result);
+      }
       case "trash": {
         if (!gmail) {
           const trash = (await provider.listFolders({ withCounts: true })).find((f) => f.role === "trash");
@@ -353,6 +358,15 @@ export class MailService {
     if (name.length > 200) throw validationError("폴더 이름이 너무 깁니다 (200자 이하).");
     const r = await provider!.createFolder(name);
     return { account: provider!.account.id, ...r };
+  }
+
+  /** 대량 작업(core/bulk.ts)용: 조건에 맞는 계정·폴더별 UID */
+  findTargets(filter: Filter) {
+    return this.runSearch(filter);
+  }
+
+  provider(accountId: string): MailProvider | undefined {
+    return this.providers.get(accountId);
   }
 
   async close(): Promise<void> {

@@ -45,6 +45,12 @@ export interface MailProvider {
    * 휴지통 폴더 자체가 대상이면 거부합니다 (영구 삭제와 같아지므로).
    */
   trash(folder: string, uidValidity: string, uids: number[]): Promise<MoveResult>;
+  /**
+   * 원본은 그대로 두고 다른 폴더에 복사합니다 (UID COPY). Gmail에서는 label 추가와 같습니다.
+   * Gmail 전체보관함(\All)에서 MOVE하면 결과가 불확실하므로, 그때는 core가 이것으로 label만 붙입니다.
+   * 결과 형식은 move와 같고 moved = 복사한 원본 UID입니다.
+   */
+  copy(folder: string, uidValidity: string, uids: number[], destination: string): Promise<MoveResult>;
   /** 폴더(Gmail은 label)를 만듭니다. 이미 있으면 created=false. */
   createFolder(path: string): Promise<CreateFolderResult>;
   /** 연결을 닫습니다. */
@@ -80,6 +86,36 @@ export interface FlagResult {
 export interface CreateFolderResult {
   path: string;
   created: boolean;
+}
+
+/**
+ * 쓰기 기록 한 줄 = 한 배치 (docs/architecture.md §4.5). 되돌리기(undo)의 근거입니다.
+ * kind: move = 옮김(from에서 빠짐), copy = label 추가(from에 그대로), flags = 표시 변경.
+ */
+export interface AuditEntry {
+  at: string;
+  jobId?: string;
+  planId?: string;
+  /** 이 기록이 되돌리기 job의 것이면 되돌린 원래 job */
+  undoOf?: string;
+  via: "mcp" | "web" | "script";
+  account: string;
+  action: string;
+  kind: "move" | "copy" | "flags";
+  from: { folder: string; uidValidity: string; uids: number[] };
+  to?: { folder: string; uidValidity?: string; uidMap: UidMapping[] };
+  /** flags: 적용한 변경과, 실제로 상태가 바뀐(이전 값이 달랐던) UID */
+  flags?: { change: FlagChange; changed: number[] };
+  ok: boolean;
+  error?: string;
+}
+
+/** audit 기록 저장소. 기본 구현은 data/audit.jsonl (infra/jsonl-audit.ts) */
+export interface AuditLog {
+  append(entry: AuditEntry): void;
+  byJob(jobId: string): AuditEntry[];
+  /** 이 job을 되돌린 기록 (이미 되돌렸는지 확인용) */
+  undoOf(jobId: string): AuditEntry[];
 }
 
 export interface WarmResult {

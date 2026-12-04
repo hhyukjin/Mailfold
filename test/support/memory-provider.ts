@@ -19,6 +19,8 @@ export interface MemMessage {
   flagged?: boolean;
   body?: string;
   gmailMessageId?: string;
+  /** Gmail만: X-GM-LABELS (예: "\\Important") */
+  labels?: string[];
 }
 
 export interface MemFolder extends Omit<FolderWithCounts, "flags" | "delimiter" | "name" | "selectable"> {
@@ -119,6 +121,27 @@ export class MemoryProvider implements MailProvider {
     return { updated: updated.sort((a, b) => a - b) };
   }
 
+  async copy(folder: string, uidValidity: string, uids: number[], destination: string): Promise<MoveResult> {
+    this.calls.push(`copy:${folder}->${destination}:${uids.length}`);
+    if (this.failWith) throw this.failWith;
+    if (destination === folder) throw validationError("같은 폴더로는 복사할 수 없습니다.");
+    const dest = this.folders[destination];
+    if (!dest) throw notFoundError(`"${destination}" 폴더가 없습니다.`);
+    if (dest.role === "trash") throw validationError("휴지통으로는 복사하지 않습니다.");
+    const src = this.writable(folder, uidValidity);
+    const set = new Set(uids);
+    let next = Math.max(0, ...dest.messages.map((m) => m.uid)) + 1;
+    const result: MoveResult = { moved: [], destination, destinationUidValidity: dest.uidValidity ?? "1", uidMap: [] };
+    for (const m of src.messages) {
+      if (!set.has(m.uid)) continue;
+      const to = next++;
+      dest.messages.push({ ...m, uid: to });
+      result.moved.push(m.uid);
+      result.uidMap.push({ from: m.uid, to });
+    }
+    return result;
+  }
+
   async createFolder(path: string): Promise<CreateFolderResult> {
     this.calls.push(`create:${path}`);
     if (this.folders[path]) return { path, created: false };
@@ -134,6 +157,13 @@ export class MemoryProvider implements MailProvider {
     const result: MoveResult = { moved: [], destination, destinationUidValidity: dest.uidValidity ?? "1", uidMap: [] };
     src.messages = src.messages.filter((m) => {
       if (!set.has(m.uid)) return true;
+      // Gmail 흉내: 전체보관함으로 옮기면 이미 거기 있는 같은 메일이면 label만 떼는 것과 같습니다.
+      const existing = dest.role === "all" && m.gmailMessageId ? dest.messages.find((x) => x.gmailMessageId === m.gmailMessageId) : undefined;
+      if (existing) {
+        result.moved.push(m.uid);
+        result.uidMap.push({ from: m.uid, to: existing.uid });
+        return false;
+      }
       const to = next++;
       dest.messages.push({ ...m, uid: to });
       result.moved.push(m.uid);
@@ -170,6 +200,7 @@ export class MemoryProvider implements MailProvider {
       unread: m.unread ?? false,
       flagged: m.flagged ?? false,
       ...(m.gmailMessageId ? { gmailMessageId: m.gmailMessageId } : {}),
+      ...(m.labels ? { labels: m.labels } : {}),
     };
   }
 }

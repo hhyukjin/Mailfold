@@ -139,6 +139,16 @@ describe("ImapProvider 쓰기 (가짜 IMAP 서버)", () => {
     expect(await peek(account, "INBOX")).toHaveLength(2);
   });
 
+  it("복사(Gmail label 추가): 원본은 그대로, 새 UID를 돌려준다", async () => {
+    const { p, account, inbox } = await setup("gmail");
+    const r = await p.copy("INBOX", inbox.uidValidity, [inbox.uids[0]!, 9999], "Work");
+    expect(r.moved).toEqual([inbox.uids[0]]);
+    expect(r.uidMap).toHaveLength(1);
+    expect(await peek(account, "INBOX")).toHaveLength(2);
+    expect((await peek(account, "Work")).map((m) => m.uid)).toEqual([r.uidMap[0]!.to]);
+    expect(await code(p.copy("INBOX", inbox.uidValidity, inbox.uids, "[Gmail]/Trash"))).toBe("VALIDATION");
+  });
+
   it("폴더 만들기: 새로 만들면 created=true, 이미 있으면 false", async () => {
     const { p, inbox } = await setup("naver");
     expect(await p.createFolder("Mailfold-테스트")).toEqual({ path: "Mailfold-테스트", created: true });

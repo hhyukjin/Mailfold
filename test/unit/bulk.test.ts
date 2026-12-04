@@ -1,0 +1,287 @@
+/**
+ * 대량 정리 plan → apply → undo (core/bulk.ts). 메모리 provider로 규칙을 빠르게 검증합니다.
+ * docs/architecture.md §7, §10.2
+ */
+import { describe, expect, it } from "vitest";
+import { BulkService, MemoryAuditLog, PLAN_TTL_MS } from "../../src/core/bulk.js";
+import { MailfoldError } from "../../src/core/errors.js";
+import { MailService } from "../../src/core/mail-service.js";
+import { account, makeMessages, MemoryProvider, type MemMessage } from "../support/memory-provider.js";
+
+const NOW = Date.parse("2026-12-05T00:00:00Z");
+
+function setup(opts: { naverInbox?: MemMessage[]; batchSize?: number; waitMs?: number; audit?: MemoryAuditLog } = {}) {
+  const naver = new MemoryProvider(account("naver1", "imap"), {
+    INBOX: {
+      role: "inbox",
+      messages:
+        opts.naverInbox ??
+        makeMessages(12, (i) => ({
+          from: i < 8 ? "ad@aliexpress.com" : "friend@x.com",
+          unread: i % 2 === 0,
+          flagged: i === 1,
+          ...(i === 7 ? { date: "2026-12-03T00:00:00.000Z" } : {}),
+        })),
+    },
+    업무: { messages: [] },
+    "Deleted Messages": { role: "trash", messages: [] },
+  });
+  const gmail = new MemoryProvider(account("gmail2", "gmail"), {
+    INBOX: { role: "inbox", messages: makeMessages(3, (i) => ({ uid: 10 + i, from: "teacher@classroom.google.com", gmailMessageId: `g${i}`, ...(i === 2 ? { labels: ["\\Important"] } : {}) })) },
+    "[Gmail]/전체보관함": {
+      role: "all",
+      messages: makeMessages(6, (i) => ({ uid: 20 + i, from: "teacher@classroom.google.com", gmailMessageId: `g${i}`, ...(i === 2 ? { labels: ["\\Important"] } : {}) })),
+    },
+    수업: { messages: [] },
+    "[Gmail]/휴지통": { role: "trash", messages: [] },
+  });
+  const now = { t: NOW };
+  const audit = opts.audit ?? new MemoryAuditLog();
+  const service = new MailService([naver, gmail]);
+  const bulk = new BulkService(service, { audit, now: () => now.t, batchSize: opts.batchSize, waitMs: opts.waitMs });
+  return { naver, gmail, service, bulk, audit, now };
+}
+
+const code = async (p: Promise<unknown>) => {
+  try {
+    await p;
+  } catch (e) {
+    return (e as MailfoldError).code;
+  }
+  return "OK";
+};
+const writes = (p: MemoryProvider) => p.calls.filter((c) => /^(move|trash|flags|copy|create):/.test(c));
+const snapshot = (p: MemoryProvider) => JSON.stringify((p as unknown as { folders: unknown }).folders);
+const subjects = async (p: MemoryProvider, folder: string) => {
+  const r = await p.search(folder, {});
+  return (await p.fetchSummaries(folder, r.uidValidity, r.uids)).map((m) => `${m.subject}|${m.unread}|${m.flagged}`).sort();
+};
+
+describe("plan_bulk_action (D)", () => {
+  it("조건이 없으면 거부", async () => {
+    const { bulk } = setup();
+    expect(await code(bulk.plan({ action: "mark_read", filter: {} }))).toBe("VALIDATION");
+    expect(await code(bulk.plan({ action: "mark_read", filter: { accounts: ["naver1"] } }))).toBe("VALIDATION");
+  });
+
+  it("별표·최근 7일·Gmail 중요는 기본 제외하고 이유별 수를 보고", async () => {
+    const { bulk, naver } = setup();
+    const p = await bulk.plan({ action: "mark_read", filter: { accounts: ["naver1"], fromDomain: ["aliexpress.com"] } });
+    expect(p.totals.messages).toBe(6);
+    expect(p.excluded).toEqual({ total: 2, reasons: { flagged: 1, recent: 1 } });
+    expect(p.byFolder).toEqual([{ account: "naver1", folder: "INBOX", messages: 6 }]);
+    expect(p.topSenders[0]).toMatchObject({ address: "ad@aliexpress.com", messages: 6 });
+    expect(p.samples.length).toBe(6);
+    expect(p.fingerprint).toMatch(/^[0-9a-f]{16}$/);
+    expect(p.id).toMatch(/^pln_/);
+    expect(writes(naver)).toEqual([]);
+
+    const all = await bulk.plan({ action: "mark_read", filter: { accounts: ["naver1"], fromDomain: ["aliexpress.com"] }, includeProtected: true });
+    expect(all.totals.messages).toBe(8);
+
+    const g = await bulk.plan({ action: "trash", filter: { accounts: ["gmail2"], from: ["classroom"] } });
+    expect(g.excluded.reasons).toEqual({ important: 1 });
+    expect(g.totals.messages).toBe(5);
+  });
+
+  it("네이버 휴지통 대량 이동은 plan에서 거부 (상한 미확인), Gmail은 허용", async () => {
+    const { bulk } = setup();
+    expect(await code(bulk.plan({ action: "trash", filter: { accounts: ["naver1"], fromDomain: ["aliexpress.com"] } }))).toBe("VALIDATION");
+    expect(await code(bulk.plan({ action: "trash", filter: { fromDomain: ["aliexpress.com"] } }))).toBe("VALIDATION");
+    expect(await code(bulk.plan({ action: "trash", filter: { accounts: ["gmail2"], from: ["classroom"] } }))).toBe("OK");
+  });
+
+  it("5,000통 초과는 거부", async () => {
+    const { bulk } = setup({ naverInbox: makeMessages(5001, () => ({ from: "ad@aliexpress.com", date: "2025-01-01T00:00:00.000Z" })) });
+    expect(await code(bulk.plan({ action: "mark_read", filter: { accounts: ["naver1"], fromDomain: ["aliexpress.com"] } }))).toBe("VALIDATION");
+  });
+
+  it("Gmail 보관은 받은편지함 메일만 대상", async () => {
+    const { bulk } = setup();
+    const p = await bulk.plan({ action: "archive", filter: { accounts: ["gmail2"], from: ["classroom"] } });
+    expect(p.byFolder).toEqual([{ account: "gmail2", folder: "INBOX", messages: 2 }]);
+  });
+
+  it("move: 없는 폴더, 휴지통 지정은 거부", async () => {
+    const { bulk } = setup();
+    const f = { accounts: ["naver1"], fromDomain: ["aliexpress.com"] };
+    expect(await code(bulk.plan({ action: "move", filter: f }))).toBe("VALIDATION");
+    expect(await code(bulk.plan({ action: "move", filter: f, destination: "없는폴더" }))).toBe("NOT_FOUND");
+    expect(await code(bulk.plan({ action: "move", filter: f, destination: "Deleted Messages" }))).toBe("VALIDATION");
+  });
+});
+
+describe("apply_plan, get_job (E)", () => {
+  it("plan 뒤에 온 메일은 처리하지 않는다 (snapshot)", async () => {
+    const { bulk, naver } = setup();
+    const p = await bulk.plan({ action: "mark_read", filter: { accounts: ["naver1"], fromDomain: ["aliexpress.com"] } });
+    const inbox = (naver as unknown as { folders: Record<string, { messages: MemMessage[] }> }).folders.INBOX!;
+    inbox.messages.push({ uid: 99, date: "2026-11-01T00:00:00.000Z", from: "ad@aliexpress.com", subject: "새 광고", unread: true });
+    const job = await bulk.apply(p.id, p.fingerprint);
+    expect(job.status).toBe("done");
+    expect(job.progress).toEqual({ total: 6, done: 6, skipped: 0, failed: 0 });
+    expect(inbox.messages.find((m) => m.uid === 99)!.unread).toBe(true);
+  });
+
+  it("fingerprint가 다르면 거부하고 아무것도 쓰지 않는다", async () => {
+    const { bulk, naver } = setup();
+    const p = await bulk.plan({ action: "mark_read", filter: { accounts: ["naver1"], fromDomain: ["aliexpress.com"] } });
+    expect(await code(bulk.apply(p.id, "0000000000000000"))).toBe("VALIDATION");
+    expect(writes(naver)).toEqual([]);
+    expect(bulk.getPlan(p.id).status).toBe("previewed");
+  });
+
+  it("만료된 plan, 두 번째 apply는 거부", async () => {
+    const { bulk, now } = setup();
+    const f = { accounts: ["naver1"], fromDomain: ["aliexpress.com"] };
+    const p1 = await bulk.plan({ action: "mark_read", filter: f });
+    now.t += PLAN_TTL_MS + 1;
+    expect(await code(bulk.apply(p1.id, p1.fingerprint))).toBe("VALIDATION");
+    const p2 = await bulk.plan({ action: "mark_read", filter: f });
+    await bulk.apply(p2.id, p2.fingerprint);
+    expect(await code(bulk.apply(p2.id, p2.fingerprint))).toBe("VALIDATION");
+  });
+
+  it("그 사이 사라진 메일은 건너뛰고 수를 알려 준다", async () => {
+    const { bulk, service } = setup();
+    const p = await bulk.plan({ action: "trash", filter: { accounts: ["gmail2"], from: ["classroom"] } });
+    const [first] = (await service.search({ accounts: ["gmail2"], from: ["classroom"] }, { limit: 1 })).items;
+    await service.updateMessages([first!.id], "move", { destination: "수업" }); // 전체보관함 → label만 붙음 (그대로 남음)
+    const inboxId = (await service.search({ accounts: ["gmail2"], scope: "inbox" }, { limit: 1, order: "date_asc" })).items[0]!.id;
+    await service.updateMessages([inboxId], "mark_read");
+    // 전체보관함의 g0을 다른 곳으로 옮겨 snapshot에서 사라지게 만듭니다.
+    const g0 = (await service.search({ accounts: ["gmail2"] }, { limit: 10, order: "date_asc" })).items[0]!;
+    await service.updateMessages([g0.id], "trash");
+    const job = await bulk.apply(p.id, p.fingerprint);
+    expect(job.progress).toMatchObject({ total: 5, done: 4, skipped: 1, failed: 0 });
+    expect(job.notes[0]).toContain("1통은 이미 없어서");
+  });
+
+  it("500개(여기서는 2개)씩 배치로 처리하고 배치마다 audit을 남긴다", async () => {
+    const { bulk, audit } = setup({ batchSize: 2 });
+    const p = await bulk.plan({ action: "mark_read", filter: { accounts: ["naver1"], fromDomain: ["aliexpress.com"] } });
+    const job = await bulk.apply(p.id, p.fingerprint);
+    const entries = audit.byJob(job.id);
+    expect(entries).toHaveLength(3);
+    expect(entries.every((e) => e.ok && e.kind === "flags" && e.planId === p.id)).toBe(true);
+    // 원래 안 읽음이었던 메일만 '바뀐 것'으로 기록 (undo 대상)
+    expect(entries.flatMap((e) => e.flags!.changed).length).toBe(4);
+  });
+
+  it("오래 걸리면 running과 jobId를 먼저 돌려주고, get_job으로 확인", async () => {
+    const { bulk, naver } = setup({ waitMs: 5 });
+    const orig = naver.setFlags.bind(naver);
+    naver.setFlags = async (...a) => {
+      await new Promise((r) => setTimeout(r, 50));
+      return orig(...a);
+    };
+    const p = await bulk.plan({ action: "mark_read", filter: { accounts: ["naver1"], fromDomain: ["aliexpress.com"] } });
+    const job = await bulk.apply(p.id, p.fingerprint);
+    expect(job.status).toBe("running");
+    // 같은 계정에 두 번째 작업은 거부
+    const p2 = await bulk.plan({ action: "flag", filter: { accounts: ["naver1"], from: ["friend"] } });
+    expect(await code(bulk.apply(p2.id, p2.fingerprint))).toBe("VALIDATION");
+    expect((await bulk.settle(job.id)).status).toBe("done");
+    expect(bulk.getJob(job.id).progress.done).toBe(6);
+  });
+
+  it("한 계정이 실패해도 다른 계정은 처리하고 partial", async () => {
+    const { bulk, gmail } = setup();
+    const p = await bulk.plan({ action: "mark_read", filter: { from: ["aliexpress", "classroom"] } });
+    gmail.failWith = new MailfoldError("CONNECTION", "연결 끊김", { retryable: true });
+    const job = await bulk.apply(p.id, p.fingerprint);
+    expect(job.status).toBe("partial");
+    expect(job.progress.done).toBe(6);
+    expect(job.progress.failed).toBe(5);
+    expect(job.errors[0]).toMatchObject({ account: "gmail2", message: expect.stringContaining("연결 끊김") });
+  });
+});
+
+describe("undo_job (F)", () => {
+  it("Gmail 휴지통 이동 → 되돌리면 원래 상태와 같다", async () => {
+    const { bulk, gmail } = setup();
+    const before = await subjects(gmail, "[Gmail]/전체보관함");
+    const p = await bulk.plan({ action: "trash", filter: { accounts: ["gmail2"], from: ["classroom"] } });
+    const job = await bulk.apply(p.id, p.fingerprint);
+    expect((await subjects(gmail, "[Gmail]/휴지통")).length).toBe(5);
+    const undo = await bulk.undo(job.id);
+    expect(undo).toMatchObject({ kind: "undo", status: "done", undoOf: job.id, progress: { total: 5, done: 5, skipped: 0, failed: 0 } });
+    expect(await subjects(gmail, "[Gmail]/휴지통")).toEqual([]);
+    expect(await subjects(gmail, "[Gmail]/전체보관함")).toEqual(before);
+    expect(bulk.getJob(job.id).undoneBy).toBe(undo.id);
+    expect(await code(bulk.undo(job.id))).toBe("VALIDATION");
+  });
+
+  it("읽음 처리 → 되돌리면 원래 안 읽음이던 것만 다시 안 읽음", async () => {
+    const { bulk, naver } = setup();
+    const before = snapshot(naver);
+    const p = await bulk.plan({ action: "mark_read", filter: { accounts: ["naver1"], fromDomain: ["aliexpress.com"] } });
+    const job = await bulk.apply(p.id, p.fingerprint);
+    expect(snapshot(naver)).not.toEqual(before);
+    await bulk.undo(job.id);
+    expect(snapshot(naver)).toEqual(before);
+  });
+
+  it("네이버 폴더 이동, 네이버 보관(읽음) 왕복", async () => {
+    const { bulk, naver } = setup();
+    const before = snapshot(naver);
+    const p = await bulk.plan({ action: "move", destination: "업무", filter: { accounts: ["naver1"], fromDomain: ["aliexpress.com"] } });
+    const job = await bulk.apply(p.id, p.fingerprint);
+    expect((await subjects(naver, "업무")).length).toBe(6);
+    await bulk.undo(job.id);
+    expect(await subjects(naver, "업무")).toEqual([]);
+    expect(await subjects(naver, "INBOX")).toEqual(JSON.parse(before).INBOX.messages.map((m: MemMessage) => `${m.subject}|${m.unread ?? false}|${m.flagged ?? false}`).sort());
+
+    const a = await bulk.plan({ action: "archive", filter: { accounts: ["naver1"], fromDomain: ["aliexpress.com"] } });
+    const aj = await bulk.apply(a.id, a.fingerprint);
+    expect(writes(naver).some((c) => c.startsWith("flags:"))).toBe(true);
+    await bulk.undo(aj.id);
+    expect((await subjects(naver, "INBOX")).filter((s) => s.includes("|true|")).length).toBe(6);
+  });
+
+  it("Gmail 보관(INBOX → 전체보관함) 왕복: 되돌리면 INBOX에 다시 보인다", async () => {
+    const { bulk, gmail } = setup();
+    const p = await bulk.plan({ action: "archive", filter: { accounts: ["gmail2"], from: ["classroom"] } });
+    const job = await bulk.apply(p.id, p.fingerprint);
+    expect((await subjects(gmail, "INBOX")).length).toBe(1); // 중요 메일만 남음
+    expect((await subjects(gmail, "[Gmail]/전체보관함")).length).toBe(6); // 전체보관함은 그대로
+    await bulk.undo(job.id);
+    expect((await subjects(gmail, "INBOX")).length).toBe(3);
+    expect(gmail.calls).toContain("copy:[Gmail]/전체보관함->INBOX:2");
+  });
+
+  it("Gmail 전체보관함 → label 폴더: 옮기지 않고 label만, 되돌리면 label 폴더가 빈다", async () => {
+    const { bulk, gmail } = setup();
+    const p = await bulk.plan({ action: "move", destination: "수업", filter: { accounts: ["gmail2"], from: ["classroom"] } });
+    expect(p.warnings.join(" ")).toContain("label만");
+    const job = await bulk.apply(p.id, p.fingerprint);
+    expect((await subjects(gmail, "수업")).length).toBe(5);
+    expect((await subjects(gmail, "[Gmail]/전체보관함")).length).toBe(6);
+    await bulk.undo(job.id);
+    expect(await subjects(gmail, "수업")).toEqual([]);
+    expect((await subjects(gmail, "[Gmail]/전체보관함")).length).toBe(6);
+  });
+
+  it("그 사이 다시 옮겨진 메일은 되돌리지 못하고 수를 알려 준다", async () => {
+    const { bulk, naver, service } = setup();
+    const p = await bulk.plan({ action: "move", destination: "업무", filter: { accounts: ["naver1"], fromDomain: ["aliexpress.com"] } });
+    const job = await bulk.apply(p.id, p.fingerprint);
+    const [one] = (await service.search({ accounts: ["naver1"], folders: ["업무"] }, { limit: 1 })).items;
+    await service.updateMessages([one!.id], "move", { destination: "INBOX" });
+    const undo = await bulk.undo(job.id);
+    expect(undo.progress).toMatchObject({ total: 6, done: 5, skipped: 1 });
+    expect(undo.notes[0]).toContain("1통은 지금 위치에서 찾지 못해");
+    expect(await subjects(naver, "업무")).toEqual([]);
+  });
+
+  it("server를 다시 띄워도(audit만 남아도) 되돌릴 수 있다", async () => {
+    const first = setup();
+    const p = await first.bulk.plan({ action: "trash", filter: { accounts: ["gmail2"], from: ["classroom"] } });
+    const job = await first.bulk.apply(p.id, p.fingerprint);
+    const restarted = new BulkService(first.service, { audit: first.audit, now: () => NOW });
+    expect(await code(Promise.resolve().then(() => restarted.getJob(job.id)))).toBe("NOT_FOUND");
+    const undo = await restarted.undo(job.id);
+    expect(undo.progress.done).toBe(5);
+    expect(await code(restarted.undo(job.id))).toBe("VALIDATION");
+  });
+});
