@@ -1,6 +1,6 @@
 # Mailfold 진행 상황과 다음 할 일 (handoff)
 
-갱신: 2026-12-04 22:10 KST. 다음 세션은 이 파일부터 읽고 이어서 진행합니다.
+갱신: 2026-12-05 01:05 KST. 다음 세션은 이 파일부터 읽고 이어서 진행합니다.
 
 ## 현재 상태
 - GitHub main = b67f444 (Mac과 같음). 테스트 179개 통과.
@@ -30,7 +30,10 @@
       쓰기는 EXAMINE이 아닌 SELECT 잠금으로. 연결 풀은 계정당 1개 그대로.
       완료 메모: MOVE 미지원 서버는 이동 거부(원본 삭제 방식 안 씀). 이미 없는 UID는 결과에서 빠짐. move로 휴지통 지정은 거부(trash 사용).
       쓰기 후 header cache: 옮긴 행 삭제, 표시 바꾼 행 flag 갱신. 통합 테스트 test/integration/imap-write.test.ts (12개).
-- [ ] C. 단건 tool: update_messages (MessageRef ≤ 50개; move/mark/trash), create_folder. 네이버 휴지통은 trashCapVerified=false 동안 대량 금지(§6.3.1).
+- [x] C. 단건 tool: update_messages (MessageRef ≤ 50개; move/mark/trash), create_folder. 네이버 휴지통은 trashCapVerified=false 동안 대량 금지(§6.3.1).
+      완료 메모: MailService.updateMessages/createFolder + MCP tool 2개 (update_messages는 destructiveHint=true).
+      archive: Gmail은 INBOX id만 → 전체보관함, 네이버는 읽음 처리 + notes. 네이버 휴지통 4,900통 이상이면 trash 거부.
+      옮긴 메일은 moved[].newId로 바로 쓸 수 있음. 계약 테스트 test/unit/mcp-write.test.ts (7개).
 - [ ] D. PlanStore(메모리 + JSONL 또는 기존 SQLite) + plan_bulk_action (필터 → UID 스냅샷 + fingerprint, TTL 30분, 최대 5000, 보호 규칙: 별표, Gmail 중요, 최근 7일) + 미리 보기 요약.
 - [ ] E. apply_plan (500 UID 배치, 20초 넘으면 jobId 반환) + get_job + AuditLog (COPYUID 매핑 저장).
 - [ ] F. undo_job (audit 기록으로 원래 폴더/flag 복구).

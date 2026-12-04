@@ -1,0 +1,131 @@
+/**
+ * 쓰기 tool 계약: update_messages, create_folder (메모리 provider, 메일 서버 없음).
+ */
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { afterEach, describe, expect, it } from "vitest";
+import { createMcpServer } from "../../src/adapters/mcp/server.js";
+import { MailService } from "../../src/core/mail-service.js";
+import { account, makeMessages, MemoryProvider } from "../support/memory-provider.js";
+
+let client: Client | undefined;
+afterEach(async () => {
+  await client?.close();
+  client = undefined;
+});
+
+function providers(opts: { naverTrash?: number } = {}) {
+  const naver = new MemoryProvider(account("naver1", "imap"), {
+    INBOX: { role: "inbox", messages: makeMessages(6, (i) => ({ unread: true, from: i < 3 ? "ad@aliexpress.com" : "me@x.com" })) },
+    업무: { messages: [] },
+    "Deleted Messages": { role: "trash", messages: makeMessages(opts.naverTrash ?? 0, (i) => ({ uid: 1000 + i })) },
+  });
+  const gmail = new MemoryProvider(account("gmail1", "gmail"), {
+    INBOX: { role: "inbox", messages: makeMessages(3, (i) => ({ uid: 10 + i, gmailMessageId: `g${i}` })) },
+    "[Gmail]/전체보관함": { role: "all", messages: makeMessages(3, (i) => ({ uid: 20 + i, gmailMessageId: `g${i}` })) },
+    "[Gmail]/휴지통": { role: "trash", messages: [] },
+  });
+  return { naver, gmail };
+}
+
+async function connect(opts: { naverTrash?: number } = {}) {
+  const p = providers(opts);
+  const server = createMcpServer(new MailService([p.naver, p.gmail]));
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  client = new Client({ name: "test", version: "0" });
+  await Promise.all([server.connect(a), client.connect(b)]);
+  return { c: client, ...p };
+}
+
+const json = (r: unknown) => JSON.parse(((r as { content: Array<{ text: string }> }).content[0]!).text);
+const call = async (c: Client, name: string, args: Record<string, unknown>) => json(await c.callTool({ name, arguments: args }));
+const ids = async (c: Client, filter: Record<string, unknown>) =>
+  (await call(c, "search_messages", { filter, limit: 50 })).items.map((m: { id: string }) => m.id) as string[];
+
+describe("쓰기 tool", () => {
+  it("mark_read → 검색 결과에서 읽음으로 보인다", async () => {
+    const { c } = await connect();
+    const target = await ids(c, { accounts: ["naver1"], fromDomain: ["aliexpress.com"] });
+    expect(target).toHaveLength(3);
+    const r = await call(c, "update_messages", { ids: target, action: "mark_read" });
+    expect(r).toMatchObject({ action: "mark_read", ok: 3, failed: [] });
+    expect(await ids(c, { accounts: ["naver1"], unread: true })).toHaveLength(3);
+  });
+
+  it("move → newId로 바로 읽을 수 있고, 원래 id는 더 이상 없다", async () => {
+    const { c } = await connect();
+    const [id] = await ids(c, { accounts: ["naver1"], fromDomain: ["aliexpress.com"] });
+    const r = await call(c, "update_messages", { ids: [id], action: "move", destination: "업무" });
+    expect(r.ok).toBe(1);
+    expect(r.moved[0]).toMatchObject({ id, folder: "업무", newId: expect.any(String) });
+    const m = await call(c, "get_message", { id: r.moved[0].newId });
+    expect(m.folder).toBe("업무");
+    const again = await call(c, "update_messages", { ids: [id], action: "mark_read" });
+    expect(again.ok).toBe(0);
+    expect(again.failed[0].error).toContain("이미 없습니다");
+  });
+
+  it("trash → 휴지통으로 (네이버), 휴지통이 4,900통 이상이면 거부", async () => {
+    const ok = await connect();
+    const [id] = await ids(ok.c, { accounts: ["naver1"], fromDomain: ["aliexpress.com"] });
+    const r = await call(ok.c, "update_messages", { ids: [id], action: "trash" });
+    expect(r.moved[0].folder).toBe("Deleted Messages");
+    await client!.close();
+
+    const full = await connect({ naverTrash: 4900 });
+    const [id2] = await ids(full.c, { accounts: ["naver1"], fromDomain: ["aliexpress.com"] });
+    const blocked = await call(full.c, "update_messages", { ids: [id2], action: "trash" });
+    expect(blocked.ok).toBe(0);
+    expect(blocked.failed[0].error).toContain("4900");
+    expect(full.naver.calls.some((x) => x.startsWith("trash:"))).toBe(false);
+  });
+
+  it("archive: 네이버는 읽음 처리만, Gmail은 INBOX → 전체보관함", async () => {
+    const { c, naver } = await connect();
+    const [n] = await ids(c, { accounts: ["naver1"], fromDomain: ["aliexpress.com"] });
+    const rn = await call(c, "update_messages", { ids: [n], action: "archive" });
+    expect(rn.ok).toBe(1);
+    expect(rn.moved).toBeUndefined();
+    expect(rn.notes[0]).toContain("읽음 처리만");
+    expect(naver.calls.some((x) => x.startsWith("move:"))).toBe(false);
+
+    const [g] = await ids(c, { accounts: ["gmail1"], scope: "inbox" });
+    const rg = await call(c, "update_messages", { ids: [g], action: "archive" });
+    expect(rg.moved[0].folder).toBe("[Gmail]/전체보관함");
+
+    // INBOX가 아닌 곳(전체보관함)의 id로 보관하면 거부
+    const [all] = await ids(c, { accounts: ["gmail1"] });
+    const bad = await call(c, "update_messages", { ids: [all], action: "archive" });
+    expect(bad.failed[0].error).toContain("INBOX");
+  });
+
+  it("flag / unflag", async () => {
+    const { c } = await connect();
+    const [id] = await ids(c, { accounts: ["naver1"] });
+    expect((await call(c, "update_messages", { ids: [id], action: "flag" })).ok).toBe(1);
+    expect(await ids(c, { accounts: ["naver1"], flagged: true })).toEqual([id]);
+    await call(c, "update_messages", { ids: [id], action: "unflag" });
+    expect(await ids(c, { accounts: ["naver1"], flagged: true })).toEqual([]);
+  });
+
+  it("입력 검증: 50개 초과, move인데 destination 없음, 잘못된 id", async () => {
+    const { c } = await connect();
+    const tooMany = await c.callTool({ name: "update_messages", arguments: { ids: Array.from({ length: 51 }, (_, i) => `x${i}`), action: "mark_read" } });
+    expect(tooMany.isError).toBe(true);
+    const noDest = await c.callTool({ name: "update_messages", arguments: { ids: (await ids(c, { accounts: ["naver1"] })).slice(0, 1), action: "move" } });
+    expect(noDest.isError).toBe(true);
+    expect(json(noDest).error.message).toContain("destination");
+    const badId = await call(c, "update_messages", { ids: ["nope"], action: "mark_read" });
+    expect(badId).toMatchObject({ ok: 0, failed: [{ id: "nope", error: expect.stringContaining("메일 참조") }] });
+  });
+
+  it("create_folder: 새로 만들고, 다시 부르면 created=false, 별칭·ID로 계정 지정", async () => {
+    const { c } = await connect();
+    expect(await call(c, "create_folder", { account: "naver1", path: "Mailfold-테스트" })).toEqual({ account: "naver1", path: "Mailfold-테스트", created: true });
+    expect(await call(c, "create_folder", { account: "naver1", path: "Mailfold-테스트" })).toMatchObject({ created: false });
+    const folders = await call(c, "list_folders", { accounts: ["naver1"] });
+    expect(folders.accounts[0].folders.map((f: { path: string }) => f.path)).toContain("Mailfold-테스트");
+    const missing = await c.callTool({ name: "create_folder", arguments: { account: "nobody", path: "x" } });
+    expect(missing.isError).toBe(true);
+  });
+});

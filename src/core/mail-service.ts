@@ -7,8 +7,8 @@
  */
 import { asMailfoldError, MailfoldError, notFoundError, unsupportedError, validationError } from "./errors.js";
 import { normalizeFilter, type Filter } from "./filter.js";
-import { decodeMessageRef } from "./message-ref.js";
-import type { MailProvider } from "./ports.js";
+import { decodeMessageRef, encodeMessageRef, type MessageRef } from "./message-ref.js";
+import type { CreateFolderResult, FlagChange, MailProvider, MoveResult } from "./ports.js";
 import { resolveExplicitFolders, resolveScope } from "./scope.js";
 import { aggregate, type GroupBy, type Metric, type StatsResult } from "./stats.js";
 import type {
@@ -55,6 +55,22 @@ export interface StatsReport extends StatsResult {
   truncated: boolean;
   tookMs: number;
   partial: PartialFailure[];
+  notes: string[];
+}
+
+/** update_messages가 한 번에 받는 최대 메일 수 (§8.2) */
+export const MAX_UPDATE_IDS = 50;
+/** 일반 IMAP(네이버) 휴지통이 이 수 이상이면 휴지통 이동을 거부합니다 (상한 미확인, §6.3.1) */
+export const TRASH_GUARD = 4900;
+
+export type UpdateAction = "move" | "trash" | "archive" | "mark_read" | "mark_unread" | "flag" | "unflag";
+
+export interface UpdateResult {
+  action: UpdateAction;
+  ok: number;
+  failed: Array<{ id: string; error: string }>;
+  /** 옮긴 메일의 새 id. 서버가 새 UID를 알려 주지 않으면 newId 없이 folder만 */
+  moved?: Array<{ id: string; folder: string; newId?: string }>;
   notes: string[];
 }
 
@@ -212,6 +228,133 @@ export class MailService {
     return { accounts: ok.map(([p, r]) => ({ account: p.account.id, ...r })), partial };
   }
 
+  /**
+   * 메일 몇 통(최대 50)을 id로 직접 처리합니다 (§8.2 update_messages).
+   * - 같은 계정·폴더끼리 묶어 provider에 한 번씩 보냅니다. 한 묶음이 실패해도 나머지는 계속합니다.
+   * - archive: Gmail = 받은편지함(INBOX)에서 전체보관함으로 옮기기, 일반 IMAP(네이버) = 읽음 처리만.
+   * - trash(일반 IMAP): 휴지통 상한이 확인되지 않았으므로 휴지통이 4,900통 이상이면 거부합니다.
+   */
+  async updateMessages(rawIds: string[], action: UpdateAction, opts: { destination?: string } = {}): Promise<UpdateResult> {
+    const ids = [...new Set(rawIds.map((x) => x.trim()).filter(Boolean))];
+    if (ids.length === 0) throw validationError("메일 id를 하나 이상 넘겨 주세요.");
+    if (ids.length > MAX_UPDATE_IDS) throw validationError(`한 번에 ${MAX_UPDATE_IDS}통까지만 처리합니다 (${ids.length}통).`, "더 많으면 나눠서 부르거나, 대량 정리 기능(plan)을 써 주세요.");
+    if (action === "move" && !opts.destination?.trim()) throw validationError("move에는 destination(옮길 폴더 경로)이 필요합니다.");
+
+    const result: UpdateResult = { action, ok: 0, failed: [], notes: [] };
+    const groups = new Map<string, { ref: MessageRef; ids: Map<number, string> }>();
+    for (const id of ids) {
+      let ref: MessageRef;
+      try {
+        ref = decodeMessageRef(id);
+      } catch (e) {
+        result.failed.push({ id, error: asMailfoldError(e).message });
+        continue;
+      }
+      const key = `${ref.account}\u0000${ref.mailbox}\u0000${ref.uidValidity}`;
+      const g = groups.get(key) ?? { ref, ids: new Map<number, string>() };
+      g.ids.set(ref.uid, id);
+      groups.set(key, g);
+    }
+
+    for (const { ref, ids: byUid } of groups.values()) {
+      const uids = [...byUid.keys()];
+      const failAll = (e: unknown) => {
+        const err = asMailfoldError(e, ref.account);
+        const msg = `${err.message}${err.hint ? ` ${err.hint}` : ""}`;
+        for (const id of byUid.values()) result.failed.push({ id, error: msg });
+      };
+      const provider = this.providers.get(ref.account);
+      if (!provider) {
+        failAll(notFoundError(`메일 id의 계정(${ref.account})이 없습니다.`));
+        continue;
+      }
+      try {
+        const done = await this.applyUpdate(provider, ref, uids, action, opts.destination?.trim(), result.notes);
+        const doneSet = new Set(done.uids);
+        for (const [uid, id] of byUid) {
+          if (doneSet.has(uid)) result.ok++;
+          else result.failed.push({ id, error: "메일이 이미 없습니다 (옮겨졌거나 지워졌을 수 있습니다)." });
+        }
+        if (done.move) {
+          const map = new Map(done.move.uidMap.map((m) => [m.from, m.to]));
+          result.moved ??= [];
+          for (const uid of done.move.moved) {
+            const to = map.get(uid);
+            const newId =
+              to !== undefined && done.move.destinationUidValidity
+                ? encodeMessageRef({ account: ref.account, mailbox: done.move.destination, uidValidity: done.move.destinationUidValidity, uid: to })
+                : undefined;
+            result.moved.push({ id: byUid.get(uid)!, folder: done.move.destination, ...(newId ? { newId } : {}) });
+          }
+        }
+      } catch (e) {
+        failAll(e);
+      }
+    }
+    return result;
+  }
+
+  private async applyUpdate(
+    provider: MailProvider,
+    ref: MessageRef,
+    uids: number[],
+    action: UpdateAction,
+    destination: string | undefined,
+    notes: string[],
+  ): Promise<{ uids: number[]; move?: MoveResult }> {
+    const flags = async (change: FlagChange) => ({ uids: (await provider.setFlags(ref.mailbox, ref.uidValidity, uids, change)).updated });
+    const moved = (m: MoveResult) => ({ uids: m.moved, move: m });
+    const gmail = provider.account.strategy === "gmail";
+    switch (action) {
+      case "mark_read":
+        return flags({ seen: true });
+      case "mark_unread":
+        return flags({ seen: false });
+      case "flag":
+        return flags({ flagged: true });
+      case "unflag":
+        return flags({ flagged: false });
+      case "move":
+        return moved(await provider.move(ref.mailbox, ref.uidValidity, uids, destination!));
+      case "trash": {
+        if (!gmail) {
+          const trash = (await provider.listFolders({ withCounts: true })).find((f) => f.role === "trash");
+          if (trash && (trash.messages ?? 0) >= TRASH_GUARD) {
+            throw validationError(
+              `[${ref.account}] 휴지통이 이미 ${trash.messages}통이라 옮기지 않았습니다.`,
+              `휴지통 개수 상한이 확인되지 않아, ${TRASH_GUARD}통 이상이면 오래된 휴지통 메일이 밀려 영구 삭제될 수 있습니다. 메일 웹에서 휴지통을 먼저 비워 주세요.`,
+            );
+          }
+        }
+        return moved(await provider.trash(ref.mailbox, ref.uidValidity, uids));
+      }
+      case "archive": {
+        if (!gmail) {
+          if (!notes.includes(ARCHIVE_NOTE)) notes.push(ARCHIVE_NOTE);
+          return flags({ seen: true });
+        }
+        const folders = await provider.listFolders();
+        const here = folders.find((f) => f.path === ref.mailbox);
+        if (here?.role !== "inbox") {
+          throw validationError(`Gmail 보관은 받은편지함(INBOX)에 있는 메일에만 할 수 있습니다 ("${ref.mailbox}").`, 'search_messages에서 filter.scope를 "inbox"로 찾은 id를 써 주세요.');
+        }
+        const all = folders.find((f) => f.role === "all");
+        if (!all) throw notFoundError(`[${ref.account}] 전체보관함 폴더를 찾지 못했습니다.`);
+        return moved(await provider.move(ref.mailbox, ref.uidValidity, uids, all.path));
+      }
+    }
+  }
+
+  /** 폴더(Gmail은 label)를 만듭니다. 이미 있으면 created=false. */
+  async createFolder(accountName: string, path: string): Promise<CreateFolderResult & { account: string }> {
+    const [provider] = this.resolveProviders([accountName]);
+    const name = path.trim();
+    if (!name) throw validationError("폴더 이름이 비어 있습니다.");
+    if (name.length > 200) throw validationError("폴더 이름이 너무 깁니다 (200자 이하).");
+    const r = await provider!.createFolder(name);
+    return { account: provider!.account.id, ...r };
+  }
+
   async close(): Promise<void> {
     await Promise.allSettled([...this.providers.values()].map((p) => p.close()));
   }
@@ -278,6 +421,8 @@ export class MailService {
 }
 
 // ───────────────────────── 도우미 ─────────────────────────
+
+const ARCHIVE_NOTE = "네이버 등 일반 IMAP 계정의 보관은 읽음 처리만 하고 폴더는 그대로 둡니다.";
 
 async function settle<T>(providers: MailProvider[], fn: (p: MailProvider) => Promise<T>) {
   const settled = await Promise.allSettled(providers.map(fn));
