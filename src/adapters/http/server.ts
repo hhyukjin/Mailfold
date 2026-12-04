@@ -1,26 +1,41 @@
 /**
- * Streamable HTTP MCP server (1단계: 로컬 전용, 인증 없음).
+ * Streamable HTTP MCP server.
  *
- * - 127.0.0.1에만 열어 같은 PC에서만 접속할 수 있습니다.
- * - Host/Origin 검사로 DNS rebinding 공격(웹페이지가 localhost server를 부르는 것)을 막습니다.
- * - stateless 모드: 요청마다 MCP server 객체를 새로 만들고, MailService(연결 풀)는 공유합니다.
- * - 3단계에서 OAuth를 붙이고 Cloudflare Tunnel 뒤에 둡니다.
+ * 두 가지 모드가 있습니다.
+ * - 로컬 모드 (기본): 127.0.0.1에서만, 인증 없음. 같은 PC의 앱이 씁니다.
+ * - 원격 모드 (opts.auth): Cloudflare Tunnel 등으로 HTTPS 공개할 때. 모든 /mcp 요청에 OAuth access token이 필요합니다.
+ *   tunnel은 127.0.0.1로 들어오므로, 원격 모드에서는 "로컬이라서 인증 생략"을 하지 않습니다.
+ *
+ * 공통: Host/Origin 검사(DNS rebinding 방지), stateless (요청마다 MCP server 객체를 새로 만들고 MailService는 공유).
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import express, { type NextFunction, type Request, type Response } from "express";
+import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
+import { getOAuthProtectedResourceMetadataUrl, mcpAuthRouter } from "@modelcontextprotocol/sdk/server/auth/router.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { MailService } from "../../core/mail-service.js";
 import { createMcpServer } from "../mcp/server.js";
+import { SUPPORTED_SCOPES, type MailfoldOAuthProvider } from "./auth/provider.js";
+
+export interface RemoteAuthOptions {
+  provider: MailfoldOAuthProvider;
+  /** 밖에서 보이는 주소 (예: https://xxx.trycloudflare.com). issuer와 resource 주소가 됩니다. */
+  publicUrl: URL;
+}
 
 export interface HttpOptions {
   host?: string;
   port?: number;
   path?: string;
-  /** 1단계에서는 로컬 주소만 허용합니다. */
+  /** 로컬 모드에서 허용할 Host. 기본은 127.0.0.1:<port>, localhost:<port> */
   allowedHosts?: string[];
   maxBodyBytes?: number;
+  /** 있으면 원격 모드 (OAuth 필수) */
+  auth?: RemoteAuthOptions;
 }
 
 export function createHttpServer(service: MailService, opts: HttpOptions = {}): Server {
+  if (opts.auth) return createServer(remoteApp(service, opts, opts.auth));
   const path = opts.path ?? "/mcp";
   const maxBody = opts.maxBodyBytes ?? 1_000_000;
 
@@ -36,21 +51,79 @@ export function createHttpServer(service: MailService, opts: HttpOptions = {}): 
 
       if (url.pathname === "/health") return send(res, 200, { ok: true, accounts: service.listAccounts().length });
       if (url.pathname !== path) return send(res, 404, { error: "not found" });
-      if (req.method !== "POST") return send(res, 405, { error: "stateless 모드에서는 POST만 받습니다." }, { Allow: "POST" });
-
-      const body = await readJson(req, maxBody);
-      const mcp = createMcpServer(service);
-      const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
-      res.on("close", () => {
-        void transport.close();
-        void mcp.close();
-      });
-      await mcp.connect(transport);
-      await transport.handleRequest(req, res, body);
+      await handleMcp(service, req, res, maxBody);
     } catch (e) {
       if (!res.headersSent) send(res, e instanceof BodyError ? e.status : 500, { error: e instanceof Error ? e.message : String(e) });
     }
   });
+}
+
+/** POST 한 번 = MCP 요청 한 번 (stateless) */
+async function handleMcp(service: MailService, req: IncomingMessage, res: ServerResponse, maxBody: number) {
+  if (req.method !== "POST") return send(res, 405, { error: "stateless 모드에서는 POST만 받습니다." }, { Allow: "POST" });
+  const body = await readJson(req, maxBody);
+  const mcp = createMcpServer(service);
+  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+  res.on("close", () => {
+    void transport.close();
+    void mcp.close();
+  });
+  await mcp.connect(transport);
+  await transport.handleRequest(req, res, body);
+}
+
+function remoteApp(service: MailService, opts: HttpOptions, auth: RemoteAuthOptions) {
+  const path = opts.path ?? "/mcp";
+  const maxBody = opts.maxBodyBytes ?? 1_000_000;
+  const { provider, publicUrl } = auth;
+  const resourceUrl = new URL(path, publicUrl);
+  const app = express();
+  app.disable("x-powered-by");
+  // cloudflared는 같은 PC(127.0.0.1)에서 들어옵니다. 실패 횟수 제한이 실제 접속 주소를 보도록 합니다.
+  app.set("trust proxy", "loopback");
+
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const port = (req.socket.address() as { port?: number }).port;
+    const hosts = [publicUrl.host, `127.0.0.1:${port}`, `localhost:${port}`];
+    if (!hosts.includes(req.headers.host ?? "")) return void res.status(403).json({ error: "허용되지 않은 Host입니다." });
+    const origin = req.headers.origin;
+    // 로그인 form과 MCP 요청만 Origin을 확인합니다 (OAuth endpoint는 SDK가 CORS를 처리).
+    if (origin && (req.path === path || req.path === provider.loginPath) && origin !== publicUrl.origin)
+      return void res.status(403).json({ error: "허용되지 않은 Origin입니다." });
+    next();
+  });
+
+  app.get("/health", (_req, res) => void res.json({ ok: true }));
+  app.use(
+    mcpAuthRouter({
+      provider,
+      issuerUrl: new URL(publicUrl.origin),
+      resourceServerUrl: resourceUrl,
+      scopesSupported: SUPPORTED_SCOPES,
+      resourceName: "Mailfold",
+    }),
+  );
+  app.post(provider.loginPath, express.urlencoded({ extended: false, limit: "10kb" }), provider.handleLogin);
+
+  const bearer = requireBearerAuth({
+    verifier: provider,
+    requiredScopes: ["mail.read"],
+    resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(resourceUrl),
+    expectedResource: resourceUrl,
+  });
+  app.all(path, bearer, async (req: Request, res: Response) => {
+    try {
+      await handleMcp(service, req, res, maxBody);
+    } catch (e) {
+      if (!res.headersSent) send(res, e instanceof BodyError ? e.status : 500, { error: e instanceof Error ? e.message : String(e) });
+    }
+  });
+  app.use((_req, res) => void res.status(404).json({ error: "not found" }));
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (!res.headersSent) res.status(500).json({ error: "server error" });
+    console.error(`[mailfold] ${err instanceof Error ? err.message : String(err)}`);
+  });
+  return app;
 }
 
 class BodyError extends Error {

@@ -1,18 +1,50 @@
 /**
- * 로컬 Streamable HTTP MCP server 실행.
+ * Streamable HTTP MCP server 실행.
  *
- * 실행: npm run mcp:http            (기본 http://127.0.0.1:8787/mcp)
- *       MAILFOLD_PORT=9000 npm run mcp:http
+ * 로컬 모드: npm run mcp:http                     (http://127.0.0.1:8787/mcp, 인증 없음, 이 PC에서만)
+ * 원격 모드: MAILFOLD_PUBLIC_URL=https://xxx.trycloudflare.com npm run mcp:http
+ *           (OAuth 로그인 필수. 먼저 npm run auth:setup으로 소유자 비밀번호·OTP를 만들어 둡니다.)
+ *           server는 그대로 127.0.0.1에만 열고, cloudflared가 그 주소로 전달합니다.
  */
 import { createApp } from "../../app.js";
-import { createHttpServer } from "./server.js";
+import { loadOwner } from "./auth/owner.js";
+import { authDbPath, ownerPath } from "./auth/paths.js";
+import { MailfoldOAuthProvider } from "./auth/provider.js";
+import { AuthStore } from "./auth/store.js";
+import { createHttpServer, type RemoteAuthOptions } from "./server.js";
+
+function parsePublicUrl(raw: string): URL {
+  const u = new URL(raw);
+  const local = u.hostname === "localhost" || u.hostname === "127.0.0.1";
+  if (u.protocol !== "https:" && !local) throw new Error("MAILFOLD_PUBLIC_URL은 https:// 주소여야 합니다.");
+  if (u.pathname !== "/" || u.search || u.hash) throw new Error("MAILFOLD_PUBLIC_URL은 경로 없이 https://host 형태로 적어 주세요.");
+  return u;
+}
 
 async function main() {
   const port = Number(process.env.MAILFOLD_PORT ?? 8787);
+  const publicRaw = process.env.MAILFOLD_PUBLIC_URL;
+
+  let auth: (RemoteAuthOptions & { store: AuthStore }) | undefined;
+  if (publicRaw) {
+    const publicUrl = parsePublicUrl(publicRaw);
+    const owner = loadOwner(ownerPath());
+    if (!owner) throw new Error(`소유자 로그인 정보가 없습니다 (${ownerPath()}). 먼저 터미널에서 npm run auth:setup 을 실행해 주세요.`);
+    const store = new AuthStore(authDbPath());
+    const provider = new MailfoldOAuthProvider({ store, owner, resourceUrl: new URL("/mcp", publicUrl) });
+    auth = { provider, publicUrl, store };
+  }
+
   const app = await createApp();
-  const server = createHttpServer(app.service);
+  const server = createHttpServer(app.service, auth ? { auth } : {});
   server.listen(port, "127.0.0.1", () => {
-    console.log(`[mailfold] MCP server: http://127.0.0.1:${port}/mcp (이 PC에서만 접속 가능, 계정 ${app.service.listAccounts().length}개)`);
+    const n = app.service.listAccounts().length;
+    if (auth) {
+      console.log(`[mailfold] 원격 모드: ${new URL("/mcp", auth.publicUrl).href} (OAuth 필수, 계정 ${n}개)`);
+      console.log(`[mailfold] 내부 주소 http://127.0.0.1:${port} 로 tunnel을 연결하세요.`);
+    } else {
+      console.log(`[mailfold] MCP server: http://127.0.0.1:${port}/mcp (이 PC에서만 접속 가능, 계정 ${n}개)`);
+    }
   });
   // header cache를 background로 채웁니다. tool 요청은 그동안에도 받습니다 (같은 계정 요청은 순서대로 처리).
   void app.service
@@ -27,6 +59,7 @@ async function main() {
   const shutdown = async () => {
     server.close();
     await app.close();
+    auth?.store.close();
     process.exit(0);
   };
   process.on("SIGINT", shutdown);

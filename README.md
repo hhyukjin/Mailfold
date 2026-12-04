@@ -102,6 +102,32 @@ BENCH_SAMPLE=2000 npm run bench
 계정별 접속 시간, 폴더별 메일 수와 검색 시간, header 처리량(배치 100/250/500), 전체 통계 1회 시간, 최대 메모리를
 `bench-report.json`(git 제외)에 남깁니다. 메일 내용과 비밀번호는 들어 있지 않습니다.
 
+## 원격 MCP (휴대폰 Claude 앱, claude.ai)
+
+휴대폰 앱의 커스텀 커넥터는 Anthropic 서버가 인터넷으로 MCP server에 접속합니다. 그래서 HTTPS 주소와 로그인(OAuth)이 필요합니다.
+이 PC가 켜져 있고 server와 tunnel이 돌고 있어야 합니다.
+
+1. 소유자 로그인 만들기 (본인이 터미널에서 직접, 한 번만)
+   ```bash
+   npm run auth:setup        # 비밀번호 + OTP. 설정 키를 iOS 암호 앱이나 인증 앱에 등록
+   npm run auth:setup -- --no-otp       # 비밀번호만
+   npm run auth:setup -- --revoke-all   # 발급한 token 모두 무효화
+   ```
+   `data/owner-auth.json`(권한 600)에 저장합니다. 비밀번호는 scrypt hash로만 저장합니다.
+2. tunnel 열기 (테스트용 quick tunnel, 실행할 때마다 주소가 바뀜)
+   ```bash
+   cloudflared tunnel --url http://127.0.0.1:8787    # 출력된 https://xxx.trycloudflare.com 확인
+   ```
+3. 원격 모드로 server 실행
+   ```bash
+   MAILFOLD_PUBLIC_URL=https://xxx.trycloudflare.com npm run mcp:http
+   ```
+4. claude.ai → 설정 → 커넥터 → 커스텀 커넥터 추가 → `https://xxx.trycloudflare.com/mcp`.
+   연결하면 Mailfold 승인 화면이 열리고, 비밀번호와 OTP를 넣으면 끝입니다. 휴대폰 앱에도 같은 커넥터가 보입니다.
+
+보안 동작: 모든 `/mcp` 요청에 access token(1시간) 필요, refresh token(30일)은 쓸 때마다 교체, token은 hash로만 저장,
+redirect는 claude.ai·claude.com 콜백과 localhost만 허용, 로그인 5번 실패하면 15분 잠금, 같은 OTP 재사용 거부. 권한은 지금 읽기(`mail.read`)만 있습니다.
+
 ## 테스트
 
 ```bash
