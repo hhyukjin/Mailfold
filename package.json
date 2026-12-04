@@ -1,6 +1,6 @@
 {
   "name": "mailfold",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "private": true,
   "description": "Gmail 여러 계정과 네이버 메일을 하나로 묶는 메일 서버 (웹 UI + 원격 MCP)",
   "type": "module",
@@ -14,14 +14,20 @@
     "test:unit": "vitest run test/unit",
     "test:integration": "vitest run test/integration",
     "test:watch": "vitest",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "mcp:stdio": "tsx src/adapters/stdio/main.ts",
+    "mcp:http": "tsx src/adapters/http/main.ts",
+    "bench": "tsx scripts/bench.ts"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "imapflow": "^2.12.2",
+    "mailparser": "^3.15.2",
     "nodemailer": "^10.6.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@types/mailparser": "^3.9.0",
     "@types/node": "^22.19.0",
     "@types/nodemailer": "^8.0.2",
     "@types/smtp-server": "^3.5.13",

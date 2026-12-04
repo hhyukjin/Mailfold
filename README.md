@@ -5,7 +5,7 @@
 Mailfold는 manifold와 mail을 합친 이름으로, 여러 메일 계정(Gmail 여러 개 + 네이버 등)을 하나로 모아 준다는 뜻입니다.
 
 이름 그대로, 흩어져 있는 메일 계정을 IMAP/SMTP로 한곳에 연결해 웹 UI와 claude.ai 원격 MCP(모바일 포함)에서 함께 읽고 관리하는 것을 목표로 하는 메일 서버입니다.
-지금은 **0단계(연결 점검)** 로, 계정별 접속과 서버 기능을 읽기 전용으로 확인하는 단계입니다.
+지금은 **1단계(읽기 + 로컬 MCP + 성능 측정)** 입니다. 전체 설계는 [docs/architecture.md](docs/architecture.md)를 보세요.
 
 ## 준비
 
@@ -36,6 +36,60 @@ npm run probe -- naver1 # 한 계정만 점검 (계정 ID나 별칭)
 
 결과는 `probe-report.json`에 저장됩니다. 비밀번호는 들어 있지 않지만 이메일 주소와 폴더 이름이 들어 있으므로 git에서는 제외됩니다.
 
+## 1단계: 로컬 MCP server (읽기 전용)
+
+메일을 옮기거나 지우거나 읽음 표시를 바꾸지 않습니다. tool은 5개입니다.
+
+| tool | 하는 일 |
+|---|---|
+| `list_accounts` | 계정 ID, 별칭, 종류 |
+| `list_folders` | 계정별 폴더, 역할, 메일 수 |
+| `search_messages` | 조건으로 여러 계정 검색, header 요약(최신순), `nextCursor`로 다음 쪽 |
+| `get_message` | 한 통의 본문·첨부 목록 (읽음 표시 안 바뀜) |
+| `mailbox_stats` | 보낸 사람·도메인·월·폴더·계정별 메일 수와 용량 |
+
+### Claude Code에 연결
+
+```bash
+claude mcp add mailfold -- npx tsx /Users/<you>/Documents/Dev/Mailfold/src/adapters/stdio/main.ts
+```
+
+### Claude Desktop에 연결
+
+`~/Library/Application Support/Claude/claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "mailfold": {
+      "command": "npx",
+      "args": ["tsx", "/Users/<you>/Documents/Dev/Mailfold/src/adapters/stdio/main.ts"]
+    }
+  }
+}
+```
+
+설정 파일(`.env`, `config/`)은 실행 위치와 상관없이 저장소 폴더에서 읽습니다 (`MAILFOLD_ROOT`로 바꿀 수 있음).
+
+### 로컬 HTTP (Streamable HTTP)
+
+```bash
+npm run mcp:http        # http://127.0.0.1:8787/mcp  (이 PC에서만 접속 가능, 인증 없음)
+```
+
+모바일(claude.ai 커넥터)에서 쓰려면 3단계(OAuth + HTTPS 터널)가 필요합니다.
+
+### 성능 측정 (읽기 전용)
+
+```bash
+npm run bench                  # 모든 계정
+npm run bench -- naver1        # 일부 계정
+BENCH_SAMPLE=2000 npm run bench
+```
+
+계정별 접속 시간, 폴더별 메일 수와 검색 시간, header 처리량(배치 100/250/500), 전체 통계 1회 시간, 최대 메모리를
+`bench-report.json`(git 제외)에 남깁니다. 메일 내용과 비밀번호는 들어 있지 않습니다.
+
 ## 테스트
 
 ```bash
@@ -48,20 +102,30 @@ npm run typecheck
 ## 폴더 구조 (현재)
 
 ```
-config/providers.json      메일 서버 정의 (git에 올림)
+docs/architecture.md          전체 설계
+config/providers.json         메일 서버 정의 (git에 올림)
 config/accounts.example.json  계정별 개인 설정 예시 (실제 accounts.json은 git 제외)
-src/config/providers.ts    메일 서버 정의 검증
-src/config/env-file.ts     .env 읽기 (중복 키 검사)
-src/config/accounts.ts     계정 조립, 개인 설정, ID/별칭으로 계정 찾기
-src/config/source.ts       ConfigSource 인터페이스와 파일 구현 (4단계에서 암호화 DB로 교체)
-src/config/migrate-env.ts  이전 .env 형식 → 새 형식 변환
-src/core/message-ref.ts    계정+폴더+UIDVALIDITY+UID 메일 참조
-src/providers/folders.ts   폴더 역할 분류, 휴지통 확정 규칙
-src/providers/imap-client.ts  IMAP 클라이언트 생성, 오류 안내
-src/probe/probe.ts         연결 점검 로직
-scripts/probe.ts           연결 점검 실행
-scripts/migrate-env.ts     .env 형식 변환 실행
-test/unit, test/integration, test/support/fake-servers.ts
+src/config/                   설정 읽기 (providers.json, .env, accounts.json → AccountConfig)
+src/core/                     순수 core: imapflow·MCP SDK를 모릅니다
+  types.ts, errors.ts           데이터 타입, 오류 분류
+  filter.ts                     검색 조건 schema·검증
+  scope.ts                      계정 종류별 "어느 폴더를 볼지"
+  stats.ts                      통계 집계 (순수 함수)
+  mail-service.ts               여러 계정 검색·조회·통계, 계정별 실패 격리
+  ports.ts                      MailProvider interface
+  message-ref.ts                계정+폴더+UIDVALIDITY+UID 메일 참조
+src/providers/                IMAP 구현
+  imap-provider.ts              MailProvider 구현 (읽기 전용 EXAMINE, BODY.PEEK)
+  search-compiler.ts            Filter → IMAP SEARCH / X-GM-RAW
+  folders.ts                    폴더 역할 분류, 휴지통 확정 규칙
+  imap-client.ts, imap-errors.ts, uid-batches.ts
+src/infra/connection-pool.ts  계정별 연결 1개 재사용, 순서 보장, 재접속
+src/adapters/mcp/             MCP tool 정의, 결과 크기 제한
+src/adapters/stdio, http/     실행 진입점
+src/app.ts                    조립 (설정 → 연결 풀 → provider → MailService)
+src/probe/                    0단계 연결 점검
+scripts/                      probe, bench, migrate-env
+test/unit, test/integration   단위 / 가짜 IMAP 서버 통합 / MCP 계약 테스트
 ```
 
 ## 설정
