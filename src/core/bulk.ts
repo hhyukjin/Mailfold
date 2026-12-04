@@ -321,6 +321,11 @@ export class BulkService {
     return job;
   }
 
+  /** 이 server가 실행한 job (최신순). 웹 UI의 작업 기록에 씁니다. */
+  listJobs(): Job[] {
+    return [...this.jobs.values()].sort((a, b) => b.startedAt.localeCompare(a.startedAt) || b.id.localeCompare(a.id));
+  }
+
   /** 테스트·종료용: 돌고 있는 job이 끝날 때까지 기다립니다. */
   async settle(jobId: string): Promise<Job> {
     await this.running.get(jobId);

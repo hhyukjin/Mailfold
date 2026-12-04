@@ -1,0 +1,138 @@
+/**
+ * 웹 UI용 JSON API (/api/...). 로컬 HTTP 모드에서만 켜집니다 (원격 모드에서는 404).
+ *
+ * - MCP tool과 같은 core(MailService, BulkService)를 그대로 부릅니다. 안전 장치를 우회하는 길은 없습니다.
+ * - Host/Origin 검사는 server.ts가 먼저 합니다. 여기서는 모든 POST에 같은 Origin과 X-Mailfold 헤더를 요구합니다
+ *   (다른 사이트의 form/fetch가 메일을 바꾸지 못하게: custom header는 cross-origin에서 preflight가 필요하고, 우리는 응답하지 않습니다).
+ */
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { z } from "zod";
+import type { BulkService, Job, Plan } from "../../core/bulk.js";
+import { asMailfoldError, validationError } from "../../core/errors.js";
+import { MAX_UPDATE_IDS, type MailService } from "../../core/mail-service.js";
+
+export const CSRF_HEADER = "x-mailfold";
+
+const ACTIONS = ["move", "trash", "archive", "mark_read", "mark_unread", "flag", "unflag"] as const;
+
+const schemas = {
+  search: z.object({ filter: z.unknown().optional(), limit: z.number().int().min(1).max(100).optional(), order: z.enum(["date_desc", "date_asc"]).optional(), cursor: z.string().optional() }),
+  stats: z.object({ filter: z.unknown().optional(), groupBy: z.enum(["sender", "domain", "month", "folder", "account"]), top: z.number().int().min(1).max(50).optional() }),
+  update: z.object({ ids: z.array(z.string().min(1)).min(1).max(MAX_UPDATE_IDS), action: z.enum(ACTIONS), destination: z.string().min(1).max(200).optional() }),
+  createFolder: z.object({ account: z.string().min(1), path: z.string().min(1).max(200) }),
+  plan: z.object({ action: z.enum(ACTIONS), filter: z.unknown(), destination: z.string().min(1).max(200).optional(), includeProtected: z.boolean().optional() }),
+  apply: z.object({ planId: z.string().min(1), fingerprint: z.string().min(1) }),
+  undo: z.object({ jobId: z.string().min(1) }),
+};
+
+type Handler = (body: unknown, url: URL) => Promise<unknown> | unknown;
+
+export function createApi(service: MailService, bulk: BulkService) {
+  const parse = <T>(schema: z.ZodType<T>, body: unknown): T => {
+    const r = schema.safeParse(body ?? {});
+    if (!r.success) throw validationError(`입력이 올바르지 않습니다: ${r.error.issues.map((i) => `${i.path.join(".") || "(전체)"} ${i.message}`).join(", ")}`);
+    return r.data;
+  };
+  const get: Record<string, Handler> = {
+    "/api/accounts": () => ({ accounts: service.listAccounts() }),
+    "/api/folders": async (_b, url) => {
+      const accounts = url.searchParams.getAll("account");
+      const r = await service.listFolders(accounts.length ? accounts : undefined);
+      return {
+        accounts: r.accounts.map((a) => ({ account: a.account, folders: a.folders.filter((f) => f.selectable).map((f) => ({ path: f.path, ...(f.role ? { role: f.role } : {}), messages: f.messages, unseen: f.unseen })) })),
+        partial: r.partial,
+      };
+    },
+    "/api/message": (_b, url) => service.getMessage(url.searchParams.get("id") ?? "", { maxChars: 20_000 }),
+    "/api/jobs": () => ({ jobs: bulk.listJobs().map(presentJob) }),
+    "/api/job": (_b, url) => presentJob(bulk.getJob(url.searchParams.get("id") ?? "")),
+  };
+  const post: Record<string, Handler> = {
+    "/api/search": (b) => {
+      const x = parse(schemas.search, b);
+      return service.search(x.filter ?? {}, { limit: x.limit ?? 50, order: x.order, cursor: x.cursor });
+    },
+    "/api/stats": (b) => {
+      const x = parse(schemas.stats, b);
+      return service.stats(x.filter ?? {}, { groupBy: x.groupBy, top: x.top ?? 30 });
+    },
+    "/api/update": (b) => {
+      const x = parse(schemas.update, b);
+      return service.updateMessages(x.ids, x.action, x.destination ? { destination: x.destination } : {});
+    },
+    "/api/folders/create": (b) => {
+      const x = parse(schemas.createFolder, b);
+      return service.createFolder(x.account, x.path);
+    },
+    "/api/plan": async (b) => {
+      const x = parse(schemas.plan, b);
+      return presentPlan(await bulk.plan({ action: x.action, filter: x.filter, ...(x.destination ? { destination: x.destination } : {}), ...(x.includeProtected !== undefined ? { includeProtected: x.includeProtected } : {}) }));
+    },
+    "/api/apply": async (b) => {
+      const x = parse(schemas.apply, b);
+      return presentJob(await bulk.apply(x.planId, x.fingerprint));
+    },
+    "/api/undo": async (b) => {
+      const x = parse(schemas.undo, b);
+      return presentJob(await bulk.undo(x.jobId));
+    },
+  };
+
+  /** 처리했으면 true. /api/로 시작하지 않으면 false. */
+  return async function handle(req: IncomingMessage, res: ServerResponse, url: URL, readBody: () => Promise<unknown>, sameOrigin: boolean): Promise<boolean> {
+    if (!url.pathname.startsWith("/api/")) return false;
+    try {
+      if (req.method === "GET" && get[url.pathname]) return reply(res, 200, await get[url.pathname]!(undefined, url));
+      if (req.method === "POST" && post[url.pathname]) {
+        if (!sameOrigin || req.headers[CSRF_HEADER] !== "1") return reply(res, 403, { error: { code: "FORBIDDEN", message: "웹 UI에서 보낸 요청만 받습니다." } });
+        return reply(res, 200, await post[url.pathname]!(await readBody(), url));
+      }
+      return reply(res, 404, { error: { code: "NOT_FOUND", message: "없는 API입니다." } });
+    } catch (e) {
+      if (e && typeof e === "object" && "status" in e) throw e; // 본문 크기·JSON 오류는 server.ts가 처리
+      const err = asMailfoldError(e);
+      const status = err.code === "NOT_FOUND" ? 404 : err.code === "VALIDATION" || err.code === "UIDVALIDITY_CHANGED" || err.code === "UNSUPPORTED" || err.code === "TRASH_NOT_FOUND" ? 400 : 500;
+      return reply(res, status, { error: { code: err.code, message: err.message, ...(err.hint ? { hint: err.hint } : {}) } });
+    }
+  };
+}
+
+function reply(res: ServerResponse, status: number, body: unknown) {
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+  res.end(JSON.stringify(body));
+  return true;
+}
+
+export function presentPlan(p: Plan) {
+  return {
+    planId: p.id,
+    fingerprint: p.fingerprint,
+    expiresAt: p.expiresAt,
+    action: p.action,
+    ...(p.destination ? { destination: p.destination } : {}),
+    totals: p.totals,
+    byFolder: p.byFolder,
+    excluded: p.excluded,
+    topSenders: p.topSenders,
+    samples: p.samples.map((m) => ({ id: m.id, account: m.account, folder: m.folder, date: m.date, from: m.from, subject: m.subject })),
+    warnings: p.warnings,
+    partial: p.partial,
+  };
+}
+
+export function presentJob(j: Job) {
+  return {
+    jobId: j.id,
+    kind: j.kind,
+    status: j.status,
+    action: j.action,
+    ...(j.planId ? { planId: j.planId } : {}),
+    ...(j.undoOf ? { undoOf: j.undoOf } : {}),
+    progress: j.progress,
+    startedAt: j.startedAt,
+    ...(j.finishedAt ? { finishedAt: j.finishedAt } : {}),
+    errors: j.errors.slice(0, 20).map((e) => ({ account: e.account, folder: e.folder, message: e.message, count: e.uids.length })),
+    notes: j.notes,
+    ...(j.undoneBy ? { undoneBy: j.undoneBy } : {}),
+  };
+}

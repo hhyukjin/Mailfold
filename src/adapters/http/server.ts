@@ -7,7 +7,10 @@
  *   tunnel은 127.0.0.1로 들어오므로, 원격 모드에서는 "로컬이라서 인증 생략"을 하지 않습니다.
  *
  * 공통: Host/Origin 검사(DNS rebinding 방지), stateless (요청마다 MCP server 객체를 새로 만들고 MailService는 공유).
+ * 웹 UI(/ui)와 그 API(/api/...)는 로컬 모드에서만 켭니다. 원격 모드에는 아예 없습니다 (인증 없는 UI가 인터넷에 열리지 않게).
  */
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
@@ -16,6 +19,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { BulkService } from "../../core/bulk.js";
 import type { MailService } from "../../core/mail-service.js";
 import { createMcpServer } from "../mcp/server.js";
+import { createApi } from "./api.js";
 import { SUPPORTED_SCOPES, type MailfoldOAuthProvider } from "./auth/provider.js";
 
 export interface RemoteAuthOptions {
@@ -35,13 +39,30 @@ export interface HttpOptions {
   auth?: RemoteAuthOptions;
   /** 대량 작업 상태(plan, job)는 요청 사이에 유지돼야 하므로 server 하나에 하나를 씁니다. */
   bulk?: BulkService;
+  /** 로컬 모드에서 웹 UI(/ui, /api)를 켤지 (기본 true). 원격 모드에서는 항상 꺼집니다. */
+  ui?: boolean;
 }
+
+const UI_DIR = fileURLToPath(new URL("./ui/", import.meta.url));
+const UI_FILES: Record<string, { file: string; type: string }> = {
+  "/ui": { file: "index.html", type: "text/html; charset=utf-8" },
+  "/ui/": { file: "index.html", type: "text/html; charset=utf-8" },
+  "/ui/app.js": { file: "app.js", type: "text/javascript; charset=utf-8" },
+  "/ui/app.css": { file: "app.css", type: "text/css; charset=utf-8" },
+};
+const UI_HEADERS = {
+  "content-security-policy": "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "same-origin",
+  "cache-control": "no-store",
+};
 
 export function createHttpServer(service: MailService, options: HttpOptions = {}): Server {
   const opts = { ...options, bulk: options.bulk ?? new BulkService(service) };
   if (opts.auth) return createServer(remoteApp(service, opts, opts.auth));
   const path = opts.path ?? "/mcp";
   const maxBody = opts.maxBodyBytes ?? 1_000_000;
+  const api = opts.ui === false ? undefined : createApi(service, opts.bulk);
 
   return createServer(async (req, res) => {
     try {
@@ -54,6 +75,15 @@ export function createHttpServer(service: MailService, options: HttpOptions = {}
       if (origin && !allowed.some((h) => origin === `http://${h}`)) return send(res, 403, { error: "허용되지 않은 Origin입니다." });
 
       if (url.pathname === "/health") return send(res, 200, { ok: true, accounts: service.listAccounts().length });
+      if (api) {
+        const ui = UI_FILES[url.pathname];
+        if (ui && req.method === "GET") {
+          res.writeHead(200, { "content-type": ui.type, ...UI_HEADERS });
+          return void res.end(await readFile(UI_DIR + ui.file));
+        }
+        const sameOrigin = !!origin && allowed.some((h) => origin === `http://${h}`);
+        if (await api(req, res, url, () => readJson(req, maxBody), sameOrigin)) return;
+      }
       if (url.pathname !== path) return send(res, 404, { error: "not found" });
       await handleMcp(service, opts.bulk, req, res, maxBody);
     } catch (e) {
@@ -63,10 +93,10 @@ export function createHttpServer(service: MailService, options: HttpOptions = {}
 }
 
 /** POST 한 번 = MCP 요청 한 번 (stateless) */
-async function handleMcp(service: MailService, bulk: BulkService, req: IncomingMessage, res: ServerResponse, maxBody: number) {
+async function handleMcp(service: MailService, bulk: BulkService, req: IncomingMessage, res: ServerResponse, maxBody: number, write = true) {
   if (req.method !== "POST") return send(res, 405, { error: "stateless 모드에서는 POST만 받습니다." }, { Allow: "POST" });
   const body = await readJson(req, maxBody);
-  const mcp = createMcpServer(service, bulk);
+  const mcp = createMcpServer(service, bulk, { write });
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   res.on("close", () => {
     void transport.close();
@@ -117,7 +147,7 @@ function remoteApp(service: MailService, opts: HttpOptions & { bulk: BulkService
   });
   app.all(path, bearer, async (req: Request, res: Response) => {
     try {
-      await handleMcp(service, opts.bulk, req, res, maxBody);
+      await handleMcp(service, opts.bulk, req, res, maxBody, false); // 원격: token 권한이 mail.read뿐이라 쓰기 tool 없음
     } catch (e) {
       if (!res.headersSent) send(res, e instanceof BodyError ? e.status : 500, { error: e instanceof Error ? e.message : String(e) });
     }

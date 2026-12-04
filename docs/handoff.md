@@ -1,6 +1,6 @@
 # Mailfold 진행 상황과 다음 할 일 (handoff)
 
-갱신: 2026-12-05 KST (G 완료, 다음은 H 웹 UI). 다음 세션은 이 파일부터 읽고 이어서 진행합니다.
+갱신: 2026-12-05 KST (A~H 완료). 다음 세션은 이 파일부터 읽고 이어서 진행합니다.
 
 ## 현재 상태
 - GitHub main = b67f444 (Mac과 같음). 테스트 179개 통과.
@@ -57,7 +57,16 @@
         고침: trash 전에 label을 audit에 기록하고 undo 때 INBOX·사용자 label 폴더로 COPY. 영향받은 3통은 INBOX label을 다시 붙여 복구.
         update_messages trash는 기록이 없어 Gmail 휴지통에서 꺼낼 때 INBOX로 직접 옮겨야 함 (전체보관함으로 옮기면 보관 상태).
       - 남은 것: Mailfold-테스트 폴더(naver1, gmail2)는 비어 있고 지우지 않음. 테스트 스크립트는 저장소에 넣지 않음.
-- [ ] H. 웹 UI (6단계 계획): 계정·폴더·검색·통계 보기, plan 미리 보기와 apply/undo 버튼.
+- [x] H. 웹 UI (6단계 계획): 계정·폴더·검색·통계 보기, plan 미리 보기와 apply/undo 버튼.
+      완료 메모 (2026-12-05): 로컬 HTTP 모드에서 /ui (src/adapters/http/ui/, 빌드 없는 HTML/CSS/JS) + /api (src/adapters/http/api.ts).
+      POST는 같은 Origin + X-Mailfold: 1 header 필수, CSP default-src 'self'. 원격 모드에는 /ui·/api 없음 (테스트로 확인).
+      테스트: test/integration/web-ui.test.ts (6), oauth-flow에 원격 404 테스트 1개. 데모 데이터로 화면 확인 (다크·라이트·모바일).
+      실제 계정으로 UI를 눌러 본 적은 아직 없음.
+
+## 다음에 할 일 후보
+- 원격 모드 권한: OAuth scope가 mail.read뿐이라 원격 /mcp는 읽기 tool 5개만 노출하도록 막아 둠 (2026-12-05). 휴대폰에서도 쓰기가 필요하면 mail.write scope와 동의 화면 문구를 추가할 것 (결정 필요).
+- 네이버 휴지통 상한 확인 절차 (architecture §6.3.2) 후 trashCapVerified 설정 추가.
+- 웹 UI 실제 계정 확인 (지정 테스트 메일로).
 
 ## 작업 방식 메모
 - 코드 원본은 Mac /Users/jinhyuk/Documents/Dev/Mailfold (Remote Control로 작업). cloud 사본은 b67f444와 조금 다름(Origin 처리) — 다음 작업 전 Mac 기준으로 다시 맞출 것.

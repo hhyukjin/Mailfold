@@ -33,8 +33,19 @@ const INSTRUCTIONS = [
   "- apply_plan이 status running을 돌려주면 get_job으로 진행을 확인하세요. 잘못 처리했으면 undo_job(jobId)으로 되돌릴 수 있습니다.",
 ].join("\n");
 
-export function createMcpServer(service: MailService, bulk: BulkService = new BulkService(service)): McpServer {
-  const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION }, { instructions: INSTRUCTIONS });
+const READ_ONLY_INSTRUCTIONS = [
+  ...INSTRUCTIONS.split("\n").slice(0, 4),
+  "- 이 연결(원격)은 읽기 전용입니다. 메일을 옮기거나 지우거나 표시를 바꾸려면 Mailfold를 실행한 PC에서 하세요.",
+].join("\n");
+
+export interface McpServerOptions {
+  /** false면 읽기 tool 5개만 등록합니다 (원격 모드: OAuth 권한이 mail.read뿐이므로). 기본 true */
+  write?: boolean;
+}
+
+export function createMcpServer(service: MailService, bulk: BulkService = new BulkService(service), opts: McpServerOptions = {}): McpServer {
+  const write = opts.write ?? true;
+  const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION }, { instructions: write ? INSTRUCTIONS : READ_ONLY_INSTRUCTIONS });
 
   server.registerTool(
     "list_accounts",
@@ -168,6 +179,8 @@ export function createMcpServer(service: MailService, bulk: BulkService = new Bu
       }
     },
   );
+
+  if (!write) return server;
 
   server.registerTool(
     "update_messages",

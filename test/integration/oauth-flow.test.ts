@@ -115,6 +115,13 @@ async function connect(ctx: Awaited<ReturnType<typeof start>>) {
 }
 
 describe("원격 모드 OAuth", () => {
+
+  it("원격 모드에서는 웹 UI(/ui)와 API(/api)가 없다 (인증 없는 UI가 인터넷에 열리지 않게)", async () => {
+    const { base } = await start();
+    for (const path of ["/ui", "/ui/", "/ui/app.js", "/api/accounts", "/api/folders"]) expect((await fetch(base + path)).status).toBe(404);
+    const r = await fetch(`${base}/api/search`, { method: "POST", headers: { "content-type": "application/json", origin: base, "x-mailfold": "1" }, body: "{}" });
+    expect(r.status).toBe(404);
+  });
   it("metadata를 알려 주고, token 없는 MCP 요청은 401 + resource_metadata", async () => {
     const { base } = await start();
     const as = (await (await fetch(`${base}/.well-known/oauth-authorization-server`)).json()) as Record<string, unknown>;
@@ -176,7 +183,11 @@ describe("원격 모드 OAuth", () => {
       new StreamableHTTPClientTransport(new URL(`${ctx.base}/mcp`), { requestInit: { headers: { authorization: `Bearer ${tokens.access_token}` } } }),
     );
     const { tools } = await client.listTools();
-    expect(tools.map((x) => x.name)).toContain("search_messages");
+    // token 권한이 mail.read뿐이므로 원격에는 읽기 tool 5개만 보입니다.
+    expect(tools.map((x) => x.name).sort()).toEqual(["get_message", "list_accounts", "list_folders", "mailbox_stats", "search_messages"]);
+    expect(tools.every((x) => x.annotations?.readOnlyHint === true)).toBe(true);
+    const w = await client.callTool({ name: "update_messages", arguments: { ids: ["x"], action: "mark_read" } });
+    expect(w.isError).toBe(true);
     const r = await client.callTool({ name: "search_messages", arguments: {} });
     expect(JSON.parse((r.content as Array<{ text: string }>)[0]!.text).total).toBe(3);
     await client.close();
