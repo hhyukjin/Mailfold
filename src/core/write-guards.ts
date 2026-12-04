@@ -4,11 +4,12 @@
  * - 일반 IMAP(네이버) 폴더 표시 제한: 2026-12-04 관찰. naver1 휴지통이 웹에서는 약 8,000통인데 IMAP에는 5,000통만 보였습니다.
  *   네이버 IMAP은 폴더당 5,000통까지만 보여 주는 것으로 보고, 옮긴 메일이 IMAP에서 안 보여 되돌리지 못하는 일을 막습니다.
  *   (docs/architecture.md §6.3.3)
- * - Gmail 전체보관함 이동은 MOVE 대신 COPY(label 추가). 휴지통에서 되돌릴 때는 떨어진 label을 다시 붙입니다.
+ * - Gmail 전체보관함 이동은 MOVE 대신 COPY(label 추가).
+ * - 휴지통에서 꺼낼 때는 기록 없이 항상 받은편지함으로 (restoreTarget).
  */
 import { randomBytes } from "node:crypto";
 import { MailfoldError, validationError } from "./errors.js";
-import type { AuditEntry, FlagChange, MailProvider, MoveResult } from "./ports.js";
+import type { FlagChange, MailProvider, MoveResult } from "./ports.js";
 import type { FolderWithCounts, MessageSummary } from "./types.js";
 
 /** 네이버 IMAP이 한 폴더에서 보여 주는 최대 메일 수 (관찰값) */
@@ -64,64 +65,15 @@ export async function gmailSafeMove(p: MailProvider, folders: FolderWithCounts[]
   return { kind: "move" as const, result: await p.move(folder, uidValidity, uids, destination) };
 }
 
-/** Gmail 휴지통 이동 전에 남겨 둘 label (받은편지함과 사용자 label). 원래 UID → label 목록 */
-export function labelsToKeep(items: MessageSummary[]): Record<string, string[]> | undefined {
-  const out: Record<string, string[]> = {};
-  for (const m of items) {
-    const keep = (m.labels ?? []).filter((l) => l === "\\Inbox" || !l.startsWith("\\"));
-    if (keep.length) out[String(uidOf(m))] = keep;
-  }
-  return Object.keys(out).length ? out : undefined;
-}
-
 /**
- * 휴지통에서 꺼낸 Gmail 메일에 label을 다시 붙입니다 (label 폴더로 COPY).
- * back: 꺼낸 결과(uidMap.from = 휴지통 UID, to = 새 UID). originalOf: 휴지통 UID → 처음 UID. labels: 처음 UID → label 목록.
- * 붙인 COPY 결과와 안내문을 돌려줍니다.
+ * 휴지통에서 꺼낼 곳: Gmail·일반 IMAP 모두 기록 없이 항상 받은편지함(INBOX) (architecture §7.5, 2026-12-04 결정 B).
+ * Gmail은 IMAP으로 휴지통에 넣으면 받은편지함 label이 항상 떨어지므로, 휴지통 → INBOX MOVE로 받은편지함에 다시 보이게 합니다.
+ * 다른 사용자 label·별표·읽음 표시는 Gmail이 유지합니다(실측).
  */
-export async function reapplyLabels(
-  p: MailProvider,
-  folders: FolderWithCounts[],
-  back: MoveResult,
-  originalOf: (trashUid: number) => number | undefined,
-  labels: Record<string, string[]>,
-): Promise<{ copies: MoveResult[]; notes: string[] }> {
-  const copies: MoveResult[] = [];
-  const notes: string[] = [];
-  if (!back.destinationUidValidity) return { copies, notes };
-  const byLabel = new Map<string, number[]>();
-  for (const { from: trashUid, to: newUid } of back.uidMap) {
-    const original = originalOf(trashUid);
-    for (const label of labels[String(original)] ?? []) byLabel.set(label, [...(byLabel.get(label) ?? []), newUid]);
-  }
-  for (const [label, uids] of byLabel) {
-    const path = label === "\\Inbox" ? folders.find((f) => f.role === "inbox")?.path : folders.find((f) => f.path === label && f.selectable)?.path;
-    if (!path) {
-      notes.push(`[${p.account.id}] "${label}" label을 찾지 못해 ${uids.length}통에 다시 붙이지 못했습니다.`);
-      continue;
-    }
-    if (path === back.destination) continue;
-    try {
-      copies.push(await p.copy(back.destination, back.destinationUidValidity, uids, path));
-    } catch (err) {
-      notes.push(`[${p.account.id}] "${label}" label을 다시 붙이지 못했습니다: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
-  return { copies, notes };
-}
-
-/**
- * 휴지통에 있는 메일이 어디에서 왔는지 audit에서 찾습니다 (가장 최근 기록).
- * 찾으면 원래 폴더와 그때의 label, 처음 UID를 돌려줍니다.
- */
-export function findTrashOrigin(entries: AuditEntry[], account: string, folder: string, uidValidity: string, uid: number) {
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const e = entries[i]!;
-    if (!e.ok || e.kind !== "move" || e.account !== account || e.to?.folder !== folder || e.to.uidValidity !== uidValidity) continue;
-    const m = e.to.uidMap.find((x) => x.to === uid);
-    if (m) return { folder: e.from.folder, original: m.from, labels: e.labels?.[String(m.from)] };
-  }
-  return undefined;
+export function restoreTarget(folders: FolderWithCounts[], account: string): string {
+  const inbox = folders.find((f) => f.role === "inbox")?.path;
+  if (!inbox) throw new MailfoldError("NOT_FOUND", `[${account}] 받은편지함을 찾지 못해 휴지통에서 꺼내지 못했습니다.`, { account });
+  return inbox;
 }
 
 export function differs(m: MessageSummary, change: FlagChange): boolean {

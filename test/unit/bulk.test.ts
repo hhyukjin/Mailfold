@@ -2,10 +2,14 @@
  * 대량 정리 plan → apply → undo (core/bulk.ts). 메모리 provider로 규칙을 빠르게 검증합니다.
  * docs/architecture.md §7, §10.2
  */
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { BulkService, MemoryAuditLog, PLAN_TTL_MS } from "../../src/core/bulk.js";
 import { MailfoldError } from "../../src/core/errors.js";
 import { MailService } from "../../src/core/mail-service.js";
+import { JsonlAuditLog } from "../../src/infra/jsonl-audit.js";
 import { account, makeMessages, MemoryProvider, type MemMessage } from "../support/memory-provider.js";
 
 const NOW = Date.parse("2026-12-05T00:00:00Z");
@@ -210,34 +214,30 @@ describe("apply_plan, get_job (E)", () => {
 });
 
 describe("undo_job (F)", () => {
-  it("Gmail 휴지통 이동 → 되돌리면 원래 상태와 같다", async () => {
-    const { bulk, gmail } = setup();
-    const before = await subjects(gmail, "[Gmail]/전체보관함");
+  it("Gmail 휴지통 이동 → 되돌리면 기록 없이 받은편지함으로 (§7.5 B)", async () => {
+    const { bulk, gmail, audit } = setup();
     const p = await bulk.plan({ action: "trash", filter: { accounts: ["gmail2"], from: ["classroom"] } });
     const job = await bulk.apply(p.id, p.fingerprint);
     expect((await subjects(gmail, "[Gmail]/휴지통")).length).toBe(5);
+    expect(Object.keys(audit.byJob(job.id)[0]!)).not.toContain("labels"); // 이전 label·위치 기록 없음
     const undo = await bulk.undo(job.id);
     expect(undo).toMatchObject({ kind: "undo", status: "done", undoOf: job.id, progress: { total: 5, done: 5, skipped: 0, failed: 0 } });
     expect(await subjects(gmail, "[Gmail]/휴지통")).toEqual([]);
-    expect(await subjects(gmail, "[Gmail]/전체보관함")).toEqual(before);
+    expect(gmail.calls).toContain("move:[Gmail]/휴지통->INBOX:5");
+    expect(gmail.calls.some((c) => c.startsWith("copy:"))).toBe(false);
+    expect(undo.notes.join(" ")).toContain("받은편지함으로");
     expect(bulk.getJob(job.id).undoneBy).toBe(undo.id);
     expect(await code(bulk.undo(job.id))).toBe("VALIDATION");
   });
-
-  it("Gmail 휴지통 되돌리기: 휴지통에서 떨어진 받은편지함·사용자 label을 다시 붙인다 (실제 Gmail에서 발견)", async () => {
-    const { bulk, gmail, audit } = setup();
-    const all = (gmail as unknown as { folders: Record<string, { messages: MemMessage[] }> }).folders["[Gmail]/전체보관함"]!;
-    all.messages.forEach((m, i) => (m.labels = i === 0 ? ["\\Inbox", "수업"] : i === 1 ? ["\\Inbox"] : []));
-    const p = await bulk.plan({ action: "trash", filter: { accounts: ["gmail2"], from: ["classroom"] } });
-    const job = await bulk.apply(p.id, p.fingerprint);
-    expect(audit.byJob(job.id)[0]!.labels).toEqual({ "20": ["\\Inbox", "수업"], "21": ["\\Inbox"] });
-    const undo = await bulk.undo(job.id);
-    expect(undo.status).toBe("done");
-    expect(gmail.calls).toContain("copy:[Gmail]/전체보관함->INBOX:2");
-    expect(gmail.calls).toContain("copy:[Gmail]/전체보관함->수업:1");
-    expect(audit.byJob(undo.id).map((e) => e.kind)).toEqual(["move", "copy", "copy"]);
+  it("네이버 다른 폴더에서 휴지통으로 → 되돌리면 원래 폴더가 아니라 받은편지함으로", async () => {
+    const { service, bulk, naver } = setup();
+    const [id] = (await service.search({ accounts: ["naver1"], fromDomain: ["aliexpress.com"] }, { limit: 1 })).items.map((m) => m.id);
+    const moved = await service.updateMessages([id!], "move", { destination: "업무" });
+    const t = await service.updateMessages([moved.moved![0]!.newId!], "trash");
+    await bulk.undo(t.jobId!);
+    expect(await subjects(naver, "업무")).toEqual([]);
+    expect(naver.calls).toContain("move:Deleted Messages->INBOX:1");
   });
-
   it("읽음 처리 → 되돌리면 원래 안 읽음이던 것만 다시 안 읽음", async () => {
     const { bulk, naver } = setup();
     const before = snapshot(naver);
@@ -335,7 +335,7 @@ describe("옮긴 뒤 IMAP에서 보이는지 확인 (네이버 5,000통 표시 �
   });
 });
 
-describe("단건 기록과 휴지통 복원 (§7.5)", () => {
+describe("단건 기록과 휴지통 복원 (§7.5, 항상 받은편지함)", () => {
   const ids = async (service: MailService, filter: object, limit = 50) => (await service.search(filter, { limit })).items.map((m) => m.id);
 
   it("update_messages 휴지통 이동은 jobId를 돌려주고 undo_job으로 받은편지함에 돌아간다 (읽음 표시 그대로)", async () => {
@@ -349,18 +349,15 @@ describe("단건 기록과 휴지통 복원 (§7.5)", () => {
     expect(await subjects(naver, "INBOX")).toEqual(before);
   });
 
-  it("Gmail 단건 휴지통: label을 기록하고 undo_job이 받은편지함·label을 다시 붙인다", async () => {
+  it("Gmail 단건 휴지통: label을 기록하지 않고, undo_job은 받은편지함으로", async () => {
     const { service, bulk, gmail, audit } = setup();
-    const all = (gmail as unknown as { folders: Record<string, { messages: MemMessage[] }> }).folders["[Gmail]/전체보관함"]!;
-    all.messages.forEach((m) => (m.labels = ["\\Inbox", "수업"]));
     const [id] = await ids(service, { accounts: ["gmail2"], folders: ["[Gmail]/전체보관함"] }, 1);
     const r = await service.updateMessages([id!], "trash");
-    expect(Object.values(audit.byJob(r.jobId!)[0]!.labels!)).toEqual([["\\Inbox", "수업"]]);
+    const e = audit.byJob(r.jobId!)[0]!;
+    expect(Object.keys(e).sort()).toEqual(["account", "action", "at", "from", "jobId", "kind", "ok", "to", "via"]);
     await bulk.undo(r.jobId!);
-    expect(gmail.calls).toContain("copy:[Gmail]/전체보관함->INBOX:1");
-    expect(gmail.calls).toContain("copy:[Gmail]/전체보관함->수업:1");
+    expect(gmail.calls).toContain("move:[Gmail]/휴지통->INBOX:1");
   });
-
   it("읽음 처리 단건도 jobId로 되돌린다", async () => {
     const { service, bulk, naver } = setup();
     const before = snapshot(naver);
@@ -369,45 +366,56 @@ describe("단건 기록과 휴지통 복원 (§7.5)", () => {
     expect(snapshot(naver)).toEqual(before);
   });
 
-  it("restore: 기록이 있으면 휴지통에 넣기 전 폴더로 (업무 → 휴지통 → 업무)", async () => {
-    const { service, naver } = setup();
+  it("restore: 원래 폴더와 상관없이 받은편지함으로 (업무 → 휴지통 → 받은편지함), jobId로 다시 휴지통", async () => {
+    const { service, bulk, naver } = setup();
     const moved = await service.updateMessages(await ids(service, { accounts: ["naver1"], fromDomain: ["aliexpress.com"] }, 2), "move", { destination: "업무" });
     await service.updateMessages(moved.moved!.map((m) => m.newId!), "trash");
     const inTrash = await ids(service, { accounts: ["naver1"], folders: ["Deleted Messages"] });
     const r = await service.updateMessages(inTrash, "restore");
     expect(r).toMatchObject({ ok: 2, failed: [] });
-    expect(r.jobId).toBeDefined();
-    expect(r.moved!.every((m) => m.folder === "업무")).toBe(true);
-    expect((await subjects(naver, "업무")).length).toBe(2);
+    expect(r.moved!.every((m) => m.folder === "INBOX")).toBe(true);
+    expect(await subjects(naver, "업무")).toEqual([]);
+    await bulk.undo(r.jobId!);
+    expect((await subjects(naver, "Deleted Messages")).length).toBe(2);
   });
-
-  it("restore: 기록이 없으면(웹에서 지운 메일) 받은편지함으로, 읽음 표시는 그대로", async () => {
-    const { service, naver } = setup({ naverTrash: { messages: makeMessages(2, (i) => ({ uid: 500 + i, subject: `지운 메일 ${i}`, unread: i === 0 })) } });
+  it("restore: 읽음·별표 표시는 그대로", async () => {
+    const { service, naver } = setup({ naverTrash: { messages: makeMessages(2, (i) => ({ uid: 500 + i, subject: `지운 메일 ${i}`, unread: i === 0, flagged: i === 1 })) } });
     const r = await service.updateMessages(await ids(service, { accounts: ["naver1"], folders: ["Deleted Messages"] }), "restore");
     expect(r.ok).toBe(2);
-    expect(r.notes.join(" ")).toContain("받은편지함");
     const inbox = await subjects(naver, "INBOX");
     expect(inbox).toContain("지운 메일 0|true|false");
-    expect(inbox).toContain("지운 메일 1|false|false");
+    expect(inbox).toContain("지운 메일 1|false|true");
   });
-
-  it("restore: Gmail은 원래 label도 다시 붙인다", async () => {
+  it("restore: Gmail은 휴지통 → INBOX MOVE 한 번 (label 다시 붙이기 없음)", async () => {
     const { service, gmail } = setup();
-    const [id] = await ids(service, { accounts: ["gmail2"], folders: ["INBOX"] }, 1);
-    // INBOX의 메일은 전체보관함에도 있으므로 label을 기록해 둔다
-    const inbox = (gmail as unknown as { folders: Record<string, { messages: MemMessage[] }> }).folders["INBOX"]!;
-    inbox.messages.forEach((m) => (m.labels = [...(m.labels ?? []), "\\Inbox", "수업"]));
+    const [id] = await ids(service, { accounts: ["gmail2"], folders: ["[Gmail]/전체보관함"] }, 1);
     await service.updateMessages([id!], "trash");
     const [t] = await ids(service, { accounts: ["gmail2"], folders: ["[Gmail]/휴지통"] }, 1);
     const r = await service.updateMessages([t!], "restore");
     expect(r.ok).toBe(1);
-    expect(gmail.calls.some((c) => c.startsWith("move:[Gmail]/휴지통->INBOX"))).toBe(true);
-    expect(gmail.calls.some((c) => c.startsWith("copy:INBOX->수업"))).toBe(true);
+    expect(gmail.calls).toContain("move:[Gmail]/휴지통->INBOX:1");
+    expect(gmail.calls.some((c) => c.startsWith("copy:"))).toBe(false);
   });
-
   it("restore는 휴지통 메일에만", async () => {
     const { service } = setup();
     const r = await service.updateMessages(await ids(service, { accounts: ["naver1"] }, 1), "restore");
     expect(r.failed[0]!.error).toContain("휴지통에 있는 메일에만");
+  });
+});
+
+describe("예전 audit 줄 (labels 필드 포함)", () => {
+  it("data/audit.jsonl의 예전 줄도 읽고, labels는 무시한 채 받은편지함으로 되돌린다", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mf-audit-"));
+    const path = join(dir, "audit.jsonl");
+    const first = setup();
+    const p = await first.bulk.plan({ action: "trash", filter: { accounts: ["gmail2"], from: ["classroom"] } });
+    const job = await first.bulk.apply(p.id, p.fingerprint);
+    const legacy = first.audit.byJob(job.id).map((e) => ({ ...e, labels: { "20": ["\\Inbox", "수업"] } }));
+    writeFileSync(path, legacy.map((e) => JSON.stringify(e)).join("\n") + "\n");
+    const restarted = new BulkService(first.service, { audit: new JsonlAuditLog(path), now: () => NOW });
+    const undo = await restarted.undo(job.id);
+    expect(undo.status).toBe("done");
+    expect(first.gmail.calls).toContain("move:[Gmail]/휴지통->INBOX:5");
+    expect(first.gmail.calls.some((c) => c.startsWith("copy:"))).toBe(false);
   });
 });

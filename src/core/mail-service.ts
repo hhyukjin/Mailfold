@@ -9,7 +9,7 @@ import { asMailfoldError, MailfoldError, notFoundError, unsupportedError, valida
 import { normalizeFilter, type Filter } from "./filter.js";
 import { decodeMessageRef, encodeMessageRef, type MessageRef } from "./message-ref.js";
 import type { AuditEntry, AuditLog, CreateFolderResult, FlagChange, MailProvider, MoveResult } from "./ports.js";
-import { checkFolderRoom, differs, findTrashOrigin, FOLDER_GUARD, gmailSafeMove, invisibleAfterMove, labelsToKeep, newId, reapplyLabels, uidOf } from "./write-guards.js";
+import { checkFolderRoom, differs, FOLDER_GUARD, gmailSafeMove, invisibleAfterMove, newId, restoreTarget, uidOf } from "./write-guards.js";
 import { resolveExplicitFolders, resolveScope } from "./scope.js";
 import { aggregate, type GroupBy, type Metric, type StatsResult } from "./stats.js";
 import type {
@@ -68,7 +68,7 @@ export const MAX_UPDATE_IDS = 50;
 export const TRASH_GUARD = FOLDER_GUARD;
 
 export type UpdateAction = "move" | "trash" | "archive" | "mark_read" | "mark_unread" | "flag" | "unflag";
-/** update_messages만: 휴지통 메일을 원래 자리로 (기록 없으면 받은편지함) */
+/** update_messages만: 휴지통 메일을 받은편지함으로 (§7.5) */
 export type SingleAction = UpdateAction | "restore";
 
 export interface UpdateResult {
@@ -246,7 +246,7 @@ export class MailService {
    * - 같은 계정·폴더끼리 묶어 provider에 한 번씩 보냅니다. 한 묶음이 실패해도 나머지는 계속합니다.
    * - archive: Gmail = 받은편지함(INBOX)에서 전체보관함으로 옮기기, 일반 IMAP(네이버) = 읽음 처리만.
    * - 일반 IMAP: 옮길 폴더(휴지통 포함)가 4,900통 이상이면 거부하고, 옮긴 뒤 IMAP에서 안 보이면 실패로 알립니다 (§6.3.3).
-   * - restore: 휴지통 메일을 기록의 원래 폴더로, 기록이 없으면 받은편지함으로 (§7.5). 읽음 표시는 그대로.
+   * - restore: 휴지통 메일을 받은편지함으로 (기록 없이 항상, §7.5). 읽음·별표 표시는 그대로.
    * - audit이 있으면 바꾼 내용을 기록하고 jobId를 돌려줍니다 (undo_job으로 되돌리기).
    */
   async updateMessages(rawIds: string[], action: SingleAction, opts: { destination?: string } = {}): Promise<UpdateResult> {
@@ -339,8 +339,8 @@ export class MailService {
       if (r.updated.length) record({ kind: "flags", from: from(r.updated), flags: { change, changed } });
       return { uids: r.updated };
     };
-    const moved = async (kind: "move" | "copy", r: MoveResult, labels?: Record<string, string[]>) => {
-      if (r.moved.length) record({ kind, from: from(r.moved), to: to(r), ...(labels ? { labels } : {}) });
+    const moved = async (kind: "move" | "copy", r: MoveResult) => {
+      if (r.moved.length) record({ kind, from: from(r.moved), to: to(r) });
       return { uids: r.moved, moves: [r], invisible: await invisibleAfterMove(provider, r) };
     };
     const gmail = provider.account.strategy === "gmail";
@@ -365,9 +365,7 @@ export class MailService {
           const trash = (await provider.listFolders()).find((f) => f.role === "trash");
           if (trash) await checkFolderRoom(provider, trash.path, uids.length);
         }
-        // Gmail은 휴지통으로 옮기면 label(받은편지함 포함)이 모두 떨어지므로 먼저 기록해 둡니다.
-        const labels = gmail ? labelsToKeep(await provider.fetchSummaries(ref.mailbox, ref.uidValidity, uids)) : undefined;
-        return moved("move", await provider.trash(ref.mailbox, ref.uidValidity, uids), labels);
+        return moved("move", await provider.trash(ref.mailbox, ref.uidValidity, uids));
       }
       case "archive": {
         if (!gmail) {
@@ -383,54 +381,17 @@ export class MailService {
         if (!all) throw notFoundError(`[${ref.account}] 전체보관함 폴더를 찾지 못했습니다.`);
         return moved("move", await provider.move(ref.mailbox, ref.uidValidity, uids, all.path));
       }
-      case "restore":
-        return this.restoreFromTrash(provider, ref, uids, notes, (r) => {
-          if (r.moved.length) record({ kind: "move", from: from(r.moved), to: to(r) });
-        });
-    }
-  }
-
-  /**
-   * 휴지통 메일을 원래 자리로 (§7.5). 기록(audit)에 휴지통으로 옮긴 기록이 있으면 그때의 폴더와 Gmail label로,
-   * 없으면(예: 메일 웹에서 지운 메일) 받은편지함으로 옮깁니다. 읽음·별표 표시는 바꾸지 않습니다.
-   */
-  private async restoreFromTrash(provider: MailProvider, ref: MessageRef, uids: number[], notes: string[], record: (r: MoveResult) => void) {
-    const folders = await provider.listFolders();
-    if (folders.find((f) => f.path === ref.mailbox)?.role !== "trash") {
-      throw validationError("restore는 휴지통에 있는 메일에만 쓸 수 있습니다.", "다른 폴더로 옮기려면 move를 써 주세요.");
-    }
-    const inbox = folders.find((f) => f.role === "inbox")?.path;
-    const entries = this.auditLog?.all() ?? [];
-    const plan = new Map<string, Array<{ uid: number; original?: number; labels?: string[] }>>();
-    let unknown = 0;
-    for (const uid of uids) {
-      const origin = findTrashOrigin(entries, ref.account, ref.mailbox, ref.uidValidity, uid);
-      const dest = origin && folders.some((f) => f.path === origin.folder && f.selectable) ? origin.folder : inbox;
-      if (!dest) throw notFoundError(`[${ref.account}] 받은편지함을 찾지 못했습니다.`);
-      if (!origin) unknown++;
-      plan.set(dest, [...(plan.get(dest) ?? []), { uid, ...(origin ? { original: origin.original, labels: origin.labels } : {}) }]);
-    }
-    if (unknown) notes.push(`${unknown}통은 휴지통으로 옮긴 기록이 없어 받은편지함으로 옮겼습니다 (읽음 표시는 그대로).`);
-    const out = { uids: [] as number[], moves: [] as MoveResult[], invisible: [] as number[] };
-    for (const [dest, items] of plan) {
-      await checkFolderRoom(provider, dest, items.length);
-      const r = await provider.move(ref.mailbox, ref.uidValidity, items.map((x) => x.uid), dest);
-      record(r);
-      out.uids.push(...r.moved);
-      out.moves.push(r);
-      out.invisible.push(...(await invisibleAfterMove(provider, r)));
-      const labels: Record<string, string[]> = {};
-      const originalOf = new Map<number, number>();
-      for (const x of items) {
-        if (x.labels && x.original !== undefined) labels[String(x.original)] = x.labels;
-        if (x.original !== undefined) originalOf.set(x.uid, x.original);
-      }
-      if (Object.keys(labels).length) {
-        const re = await reapplyLabels(provider, folders, r, (u) => originalOf.get(u), labels);
-        notes.push(...re.notes);
+      case "restore": {
+        // 휴지통 → 받은편지함. 기록 없이 항상 INBOX, 읽음·별표는 그대로 (§7.5)
+        const folders = await provider.listFolders();
+        if (folders.find((f) => f.path === ref.mailbox)?.role !== "trash") {
+          throw validationError("restore는 휴지통에 있는 메일에만 쓸 수 있습니다.", "다른 폴더로 옮기려면 move를 써 주세요.");
+        }
+        const inbox = restoreTarget(folders, ref.account);
+        await checkFolderRoom(provider, inbox, uids.length);
+        return moved("move", await provider.move(ref.mailbox, ref.uidValidity, uids, inbox));
       }
     }
-    return out;
   }
 
   /** 폴더(Gmail은 label)를 만듭니다. 이미 있으면 created=false. */

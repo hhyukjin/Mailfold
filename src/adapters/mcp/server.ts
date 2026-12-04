@@ -189,7 +189,7 @@ export function createMcpServer(service: MailService, bulk: BulkService = new Bu
       description:
         "search_messages 결과의 id로 메일을 직접 처리합니다. action: move(destination 폴더로 옮기기), trash(휴지통으로, 영구 삭제 아님), " +
         "archive(Gmail은 받은편지함에서 빼기, 네이버는 읽음 처리만), mark_read, mark_unread, flag(별표), unflag, " +
-        "restore(휴지통 메일을 휴지통에 넣기 전 폴더로, 기록이 없으면 받은편지함으로. 읽음 표시는 그대로). " +
+        "restore(휴지통 메일을 받은편지함으로. 원래 폴더와 상관없이 항상 받은편지함, 읽음·별표 표시는 그대로). " +
         "옮기면 메일 id가 바뀌므로 결과의 moved[].newId를 쓰세요. 결과의 jobId로 undo_job을 부르면 되돌립니다. " +
         "네이버는 옮길 폴더(휴지통 포함)가 4,900통 이상이면 거부합니다(IMAP 폴더당 5,000통 표시 제한). 실행 전에 사용자에게 대상과 작업을 확인받으세요.",
       inputSchema: {
@@ -308,7 +308,7 @@ export function createMcpServer(service: MailService, bulk: BulkService = new Bu
     {
       title: "실행 되돌리기",
       description:
-        "apply_plan으로 실행한 job을 기록대로 되돌립니다: 옮긴 메일(휴지통 포함)은 원래 폴더로, 바꾼 읽음·별표는 이전 상태로. " +
+        "apply_plan이나 update_messages로 실행한 job을 되돌립니다: 옮긴 메일은 원래 폴더로, 휴지통으로 옮긴 메일은 받은편지함으로, 바꾼 읽음·별표는 이전 상태로. " +
         "그 사이 다른 곳으로 옮겨진 메일은 되돌리지 못하고 수를 알려 줍니다. job 하나는 한 번만 되돌릴 수 있습니다.",
       inputSchema: { jobId: z.string().min(1).describe("apply_plan이나 update_messages 결과의 jobId") },
       annotations: { ...WRITE_SAFE, idempotentHint: false },

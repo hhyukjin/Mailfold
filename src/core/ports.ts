@@ -106,11 +106,7 @@ export interface AuditEntry {
   to?: { folder: string; uidValidity?: string; uidMap: UidMapping[] };
   /** flags: 적용한 변경과, 실제로 상태가 바뀐(이전 값이 달랐던) UID */
   flags?: { change: FlagChange; changed: number[] };
-  /**
-   * Gmail 휴지통 이동 전의 label (원래 UID → label 목록). Gmail은 휴지통으로 옮기면 label을 모두 떼므로,
-   * 되돌릴 때 이것으로 받은편지함(\Inbox)과 사용자 label을 다시 붙입니다.
-   */
-  labels?: Record<string, string[]>;
+  // 이전 버전이 남긴 labels 필드(Gmail 휴지통 이동 전 label)는 더 쓰지 않습니다. 기존 줄에 있어도 무시합니다 (§7.5).
   ok: boolean;
   error?: string;
 }
