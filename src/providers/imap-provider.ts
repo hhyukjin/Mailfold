@@ -7,10 +7,10 @@
 import type { FetchMessageObject, ImapFlow, MessageAddressObject } from "imapflow";
 import { simpleParser, type AddressObject } from "mailparser";
 import type { AccountConfig } from "../config/accounts.js";
-import { notFoundError, uidValidityChangedError } from "../core/errors.js";
+import { notFoundError, uidValidityChangedError, unsupportedError } from "../core/errors.js";
 import type { Filter } from "../core/filter.js";
 import { encodeMessageRef } from "../core/message-ref.js";
-import type { CachedRow, DetailOptions, MailProvider, SummaryCache, SummaryOptions, WarmResult } from "../core/ports.js";
+import type { CachedRow, CreateFolderResult, DetailOptions, FlagChange, FlagResult, MailProvider, MoveResult, SummaryCache, SummaryOptions, WarmResult } from "../core/ports.js";
 import type { AccountInfo, Address, FolderSearchResult, FolderWithCounts, MessageDetail, MessageSummary } from "../core/types.js";
 import type { ConnectionPool } from "../infra/connection-pool.js";
 import { classifyFolders } from "./folders.js";
@@ -225,6 +225,23 @@ export class ImapProvider implements MailProvider {
     });
   }
 
+  // ---- 쓰기: 2단계 B에서 구현합니다. 그 전까지는 아무것도 바꾸지 않고 거부합니다. ----
+  async move(_folder: string, _uidValidity: string, _uids: number[], _destination: string): Promise<MoveResult> {
+    throw notYet("폴더 이동");
+  }
+
+  async setFlags(_folder: string, _uidValidity: string, _uids: number[], _change: FlagChange): Promise<FlagResult> {
+    throw notYet("읽음·별표 표시");
+  }
+
+  async trash(_folder: string, _uidValidity: string, _uids: number[]): Promise<MoveResult> {
+    throw notYet("휴지통 이동");
+  }
+
+  async createFolder(_path: string): Promise<CreateFolderResult> {
+    throw notYet("폴더 만들기");
+  }
+
   async close(): Promise<void> {
     // 연결은 pool이 관리합니다.
   }
@@ -268,6 +285,8 @@ export class ImapProvider implements MailProvider {
     };
   }
 }
+
+const notYet = (what: string) => unsupportedError(`${what}는 아직 지원하지 않습니다 (2단계 구현 중).`);
 
 /** IMAP 응답 → cache 행 */
 function toRow(m: FetchMessageObject): CachedRow {

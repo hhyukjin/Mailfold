@@ -18,7 +18,7 @@
 ## 2단계 구현 순서 (설계: docs/architecture.md §4.4 Plan, §4.5 Job/Audit, §6 Provider 전략, §7 안전 장치, §8.2 tool 목록, §10.2 테스트)
 각 단계를 끝낼 때마다 commit하고 이 목록의 체크를 갱신합니다.
 
-- [ ] A. MailProvider port에 쓰기 메서드 추가 (core/ports.ts): move, setFlags(seen/flagged 추가·제거), trash, createFolder.
+- [x] A. MailProvider port에 쓰기 메서드 추가 (core/ports.ts): move, setFlags(seen/flagged 추가·제거), trash, createFolder.
       규칙: 휴지통은 서버 special-use(\Trash) 또는 MAILFOLD_ACCOUNT_<ID>_TRASH_FOLDER만. 못 찾으면 거부. EXPUNGE 절대 금지(architecture.test가 검사).
       Gmail: 이동 = label 추가/제거(X-GM-LABELS) 또는 MOVE, 보관 = INBOX label 제거. 네이버 "보관" = 읽음 처리만, 폴더 이동 없음.
 - [ ] B. ImapProvider 구현 + fake IMAP 통합 테스트 (UIDPLUS COPYUID로 이동 후 새 UID를 기록해 undo에 사용).

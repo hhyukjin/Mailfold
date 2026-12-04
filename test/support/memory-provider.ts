@@ -3,9 +3,9 @@
  * 검색 의미는 IMAP SEARCH와 같게 흉내 냅니다 (부분 문자열, 날짜만 비교 등).
  */
 import { encodeMessageRef } from "../../src/core/message-ref.js";
-import { notFoundError, uidValidityChangedError } from "../../src/core/errors.js";
+import { notFoundError, uidValidityChangedError, unsupportedError } from "../../src/core/errors.js";
 import type { Filter } from "../../src/core/filter.js";
-import type { DetailOptions, MailProvider } from "../../src/core/ports.js";
+import type { CreateFolderResult, DetailOptions, FlagChange, FlagResult, MailProvider, MoveResult } from "../../src/core/ports.js";
 import type { AccountInfo, FolderSearchResult, FolderWithCounts, MessageDetail, MessageSummary } from "../../src/core/types.js";
 
 export interface MemMessage {
@@ -81,6 +81,23 @@ export class MemoryProvider implements MailProvider {
       truncated: text.length > opts.maxChars,
       attachments: [],
     };
+  }
+
+  // 쓰기: 2단계에서 메모리 구현을 채웁니다.
+  async move(_folder: string, _uidValidity: string, _uids: number[], _destination: string): Promise<MoveResult> {
+    throw unsupportedError("MemoryProvider: move 미구현");
+  }
+
+  async setFlags(_folder: string, _uidValidity: string, _uids: number[], _change: FlagChange): Promise<FlagResult> {
+    throw unsupportedError("MemoryProvider: setFlags 미구현");
+  }
+
+  async trash(_folder: string, _uidValidity: string, _uids: number[]): Promise<MoveResult> {
+    throw unsupportedError("MemoryProvider: trash 미구현");
+  }
+
+  async createFolder(_path: string): Promise<CreateFolderResult> {
+    throw unsupportedError("MemoryProvider: createFolder 미구현");
   }
 
   async close() {}

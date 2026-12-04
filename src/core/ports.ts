@@ -28,8 +28,58 @@ export interface MailProvider {
   fetchDetail(folder: string, uidValidity: string, uid: number, opts: DetailOptions): Promise<MessageDetail>;
   /** header cache를 미리 채웁니다 (선택 기능). */
   warm?(folder: string): Promise<WarmResult>;
+
+  // ---- 쓰기 (2단계, docs/architecture.md §6.4, §7) ----
+  // 공통 규칙
+  // - uidValidity가 현재 값과 다르면 아무것도 하지 않고 UidValidityChangedError를 던집니다.
+  // - 폴더는 SELECT(쓰기)로 열고, EXPUNGE는 절대 보내지 않습니다 (MOVE / UID STORE만).
+  // - 이미 사라진 UID는 오류가 아니라 결과에서 빠집니다 (멱등).
+  // - 보관(archive)은 core가 조합합니다: Gmail = INBOX에서 빼기(move 또는 label), 네이버 = setFlags({ seen: true })만.
+
+  /** 다른 폴더(Gmail은 label 폴더)로 옮깁니다. 휴지통으로 옮길 때는 trash를 씁니다. */
+  move(folder: string, uidValidity: string, uids: number[], destination: string): Promise<MoveResult>;
+  /** 읽음(\Seen)·별표(\Flagged)를 켜거나 끕니다. 지정하지 않은 flag는 그대로 둡니다. */
+  setFlags(folder: string, uidValidity: string, uids: number[], change: FlagChange): Promise<FlagResult>;
+  /**
+   * 휴지통으로 옮깁니다. 휴지통은 서버 special-use(\Trash) 또는 설정한 폴더만 쓰고, 못 찾으면 거부합니다.
+   * 휴지통 폴더 자체가 대상이면 거부합니다 (영구 삭제와 같아지므로).
+   */
+  trash(folder: string, uidValidity: string, uids: number[]): Promise<MoveResult>;
+  /** 폴더(Gmail은 label)를 만듭니다. 이미 있으면 created=false. */
+  createFolder(path: string): Promise<CreateFolderResult>;
   /** 연결을 닫습니다. */
   close(): Promise<void>;
+}
+
+/** 원래 UID → 옮겨진 폴더의 새 UID (UIDPLUS COPYUID). undo에 씁니다. */
+export interface UidMapping {
+  from: number;
+  to: number;
+}
+
+export interface MoveResult {
+  /** 실제로 옮긴 UID (이미 없던 UID는 빠짐) */
+  moved: number[];
+  destination: string;
+  /** 서버가 COPYUID를 알려 주면 채웁니다. 없으면 undo는 Message-ID 검색으로 대신합니다. */
+  destinationUidValidity?: string;
+  uidMap: UidMapping[];
+}
+
+/** true = 켜기, false = 끄기, undefined = 그대로 */
+export interface FlagChange {
+  seen?: boolean;
+  flagged?: boolean;
+}
+
+export interface FlagResult {
+  /** 바뀐 UID (이미 없던 UID는 빠짐) */
+  updated: number[];
+}
+
+export interface CreateFolderResult {
+  path: string;
+  created: boolean;
 }
 
 export interface WarmResult {
