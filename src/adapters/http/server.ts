@@ -13,6 +13,7 @@ import express, { type NextFunction, type Request, type Response } from "express
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
 import { getOAuthProtectedResourceMetadataUrl, mcpAuthRouter } from "@modelcontextprotocol/sdk/server/auth/router.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { BulkService } from "../../core/bulk.js";
 import type { MailService } from "../../core/mail-service.js";
 import { createMcpServer } from "../mcp/server.js";
 import { SUPPORTED_SCOPES, type MailfoldOAuthProvider } from "./auth/provider.js";
@@ -32,9 +33,12 @@ export interface HttpOptions {
   maxBodyBytes?: number;
   /** 있으면 원격 모드 (OAuth 필수) */
   auth?: RemoteAuthOptions;
+  /** 대량 작업 상태(plan, job)는 요청 사이에 유지돼야 하므로 server 하나에 하나를 씁니다. */
+  bulk?: BulkService;
 }
 
-export function createHttpServer(service: MailService, opts: HttpOptions = {}): Server {
+export function createHttpServer(service: MailService, options: HttpOptions = {}): Server {
+  const opts = { ...options, bulk: options.bulk ?? new BulkService(service) };
   if (opts.auth) return createServer(remoteApp(service, opts, opts.auth));
   const path = opts.path ?? "/mcp";
   const maxBody = opts.maxBodyBytes ?? 1_000_000;
@@ -51,7 +55,7 @@ export function createHttpServer(service: MailService, opts: HttpOptions = {}): 
 
       if (url.pathname === "/health") return send(res, 200, { ok: true, accounts: service.listAccounts().length });
       if (url.pathname !== path) return send(res, 404, { error: "not found" });
-      await handleMcp(service, req, res, maxBody);
+      await handleMcp(service, opts.bulk, req, res, maxBody);
     } catch (e) {
       if (!res.headersSent) send(res, e instanceof BodyError ? e.status : 500, { error: e instanceof Error ? e.message : String(e) });
     }
@@ -59,10 +63,10 @@ export function createHttpServer(service: MailService, opts: HttpOptions = {}): 
 }
 
 /** POST 한 번 = MCP 요청 한 번 (stateless) */
-async function handleMcp(service: MailService, req: IncomingMessage, res: ServerResponse, maxBody: number) {
+async function handleMcp(service: MailService, bulk: BulkService, req: IncomingMessage, res: ServerResponse, maxBody: number) {
   if (req.method !== "POST") return send(res, 405, { error: "stateless 모드에서는 POST만 받습니다." }, { Allow: "POST" });
   const body = await readJson(req, maxBody);
-  const mcp = createMcpServer(service);
+  const mcp = createMcpServer(service, bulk);
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   res.on("close", () => {
     void transport.close();
@@ -72,7 +76,7 @@ async function handleMcp(service: MailService, req: IncomingMessage, res: Server
   await transport.handleRequest(req, res, body);
 }
 
-function remoteApp(service: MailService, opts: HttpOptions, auth: RemoteAuthOptions) {
+function remoteApp(service: MailService, opts: HttpOptions & { bulk: BulkService }, auth: RemoteAuthOptions) {
   const path = opts.path ?? "/mcp";
   const maxBody = opts.maxBodyBytes ?? 1_000_000;
   const { provider, publicUrl } = auth;
@@ -113,7 +117,7 @@ function remoteApp(service: MailService, opts: HttpOptions, auth: RemoteAuthOpti
   });
   app.all(path, bearer, async (req: Request, res: Response) => {
     try {
-      await handleMcp(service, req, res, maxBody);
+      await handleMcp(service, opts.bulk, req, res, maxBody);
     } catch (e) {
       if (!res.headersSent) send(res, e instanceof BodyError ? e.status : 500, { error: e instanceof Error ? e.message : String(e) });
     }

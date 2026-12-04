@@ -10,7 +10,7 @@ import { createApp } from "../../app.js";
 
 async function main() {
   const app = await createApp();
-  const server = createMcpServer(app.service);
+  const server = createMcpServer(app.service, app.bulk);
   await server.connect(new StdioServerTransport());
   console.error(`[mailfold] stdio MCP 준비됨 (계정 ${app.service.listAccounts().length}개)`);
   // header cache를 background로 채웁니다. tool 요청은 그동안에도 받습니다 (같은 계정 요청은 순서대로 처리).

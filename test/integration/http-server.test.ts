@@ -26,7 +26,7 @@ describe("로컬 HTTP MCP server", () => {
     const client = new Client({ name: "t", version: "0" });
     await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`)));
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(7);
+    expect(tools).toHaveLength(11);
     const r = await client.callTool({ name: "search_messages", arguments: {} });
     expect(JSON.parse((r.content as Array<{ text: string }>)[0]!.text).total).toBe(3);
     await client.close();

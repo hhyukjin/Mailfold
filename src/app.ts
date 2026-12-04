@@ -6,7 +6,9 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ConfigSource } from "./config/source.js";
 import { FileConfigSource } from "./config/source.js";
+import { BulkService } from "./core/bulk.js";
 import { MailService, type MailServiceOptions } from "./core/mail-service.js";
+import { JsonlAuditLog } from "./infra/jsonl-audit.js";
 import { ConnectionPool, type ConnectionPoolOptions } from "./infra/connection-pool.js";
 import { SqliteSummaryCache } from "./infra/sqlite-cache.js";
 import { ImapProvider, type ImapProviderOptions } from "./providers/imap-provider.js";
@@ -26,6 +28,11 @@ export function defaultCachePath(): string | false {
   return env || resolve(defaultRoot(), "data", "mailfold-cache.sqlite");
 }
 
+/** 쓰기 기록(audit) 파일. MAILFOLD_AUDIT로 바꿀 수 있습니다. */
+export function defaultAuditPath(): string {
+  return process.env.MAILFOLD_AUDIT || resolve(defaultRoot(), "data", "audit.jsonl");
+}
+
 export interface AppOptions {
   source?: ConfigSource;
   pool?: ConnectionPoolOptions;
@@ -36,10 +43,13 @@ export interface AppOptions {
    * 기본: MAILFOLD_CACHE 환경변수 → <root>/data/mailfold-cache.sqlite. MAILFOLD_CACHE=off면 끕니다.
    */
   cachePath?: string | false;
+  /** audit 파일 경로. false면 메모리에만 둡니다 (테스트용). */
+  auditPath?: string | false;
 }
 
 export interface App {
   service: MailService;
+  bulk: BulkService;
   pool: ConnectionPool;
   close(): Promise<void>;
 }
@@ -52,8 +62,11 @@ export async function createApp(opts: AppOptions = {}): Promise<App> {
   const cache = cachePath ? new SqliteSummaryCache(cachePath) : undefined;
   const providers = accounts.map((a) => new ImapProvider(a, pool, { ...opts.provider, ...(cache ? { cache } : {}) }));
   const service = new MailService(providers, opts.service);
+  const auditPath = opts.auditPath ?? defaultAuditPath();
+  const bulk = new BulkService(service, auditPath ? { audit: new JsonlAuditLog(auditPath) } : {});
   return {
     service,
+    bulk,
     pool,
     async close() {
       await service.close();

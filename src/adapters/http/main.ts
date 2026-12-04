@@ -36,7 +36,7 @@ async function main() {
   }
 
   const app = await createApp();
-  const server = createHttpServer(app.service, auth ? { auth } : {});
+  const server = createHttpServer(app.service, { bulk: app.bulk, ...(auth ? { auth } : {}) });
   server.listen(port, "127.0.0.1", () => {
     const n = app.service.listAccounts().length;
     if (auth) {

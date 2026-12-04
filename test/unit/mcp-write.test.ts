@@ -129,3 +129,38 @@ describe("쓰기 tool", () => {
     expect(missing.isError).toBe(true);
   });
 });
+
+describe("대량 정리 tool (plan → apply → get_job → undo)", () => {
+  it("MCP로 왕복하면 원래 상태와 같다", async () => {
+    const { c } = await connect();
+    const unreadBefore = await ids(c, { accounts: ["naver1"], unread: true });
+    const plan = await call(c, "plan_bulk_action", { action: "mark_read", filter: { accounts: ["naver1"], fromDomain: ["aliexpress.com"] } });
+    expect(plan).toMatchObject({ planId: expect.stringMatching(/^pln_/), fingerprint: expect.any(String), action: "mark_read", totals: { messages: 3 } });
+    expect(plan.samples).toHaveLength(3);
+    expect(await ids(c, { accounts: ["naver1"], unread: true })).toEqual(unreadBefore); // 미리 보기는 아무것도 안 바꿈
+
+    const bad = await c.callTool({ name: "apply_plan", arguments: { planId: plan.planId, fingerprint: "nope" } });
+    expect(bad.isError).toBe(true);
+
+    const job = await call(c, "apply_plan", { planId: plan.planId, fingerprint: plan.fingerprint });
+    expect(job).toMatchObject({ jobId: expect.stringMatching(/^job_/), status: "done", progress: { total: 3, done: 3 } });
+    expect(await call(c, "get_job", { jobId: job.jobId })).toMatchObject({ status: "done" });
+    expect((await ids(c, { accounts: ["naver1"], unread: true })).length).toBe(unreadBefore.length - 3);
+
+    const again = await c.callTool({ name: "apply_plan", arguments: { planId: plan.planId, fingerprint: plan.fingerprint } });
+    expect(again.isError).toBe(true);
+
+    const undo = await call(c, "undo_job", { jobId: job.jobId });
+    expect(undo).toMatchObject({ kind: "undo", status: "done", undoOf: job.jobId, progress: { done: 3 } });
+    expect(await ids(c, { accounts: ["naver1"], unread: true })).toEqual(unreadBefore);
+  });
+
+  it("네이버 휴지통 대량 계획은 거부, 없는 job은 NOT_FOUND", async () => {
+    const { c } = await connect();
+    const r = await c.callTool({ name: "plan_bulk_action", arguments: { action: "trash", filter: { accounts: ["naver1"], fromDomain: ["aliexpress.com"] } } });
+    expect(r.isError).toBe(true);
+    expect(json(r).error.message).toContain("상한");
+    const j = await c.callTool({ name: "get_job", arguments: { jobId: "job_x" } });
+    expect(j.isError).toBe(true);
+  });
+});

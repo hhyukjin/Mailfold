@@ -27,11 +27,11 @@ async function connect() {
 const json = (r: unknown) => JSON.parse(((r as { content: Array<{ text: string }> }).content[0]!).text);
 
 describe("MCP 계약", () => {
-  it("읽기 tool 5개는 읽기 전용, 쓰기 tool 2개는 아님 (update_messages는 destructive)", async () => {
+  it("tool 11개: 읽기 tool은 읽기 전용, 쓰기 tool은 아님 (update_messages·apply_plan은 destructive)", async () => {
     const c = await connect();
     const { tools } = await c.listTools();
-    const read = ["get_message", "list_accounts", "list_folders", "mailbox_stats", "search_messages"];
-    expect(tools.map((t) => t.name).sort()).toEqual([...read, "create_folder", "update_messages"].sort());
+    const read = ["get_job", "get_message", "list_accounts", "list_folders", "mailbox_stats", "plan_bulk_action", "search_messages"];
+    expect(tools.map((t) => t.name).sort()).toEqual([...read, "apply_plan", "create_folder", "undo_job", "update_messages"].sort());
     for (const t of tools) {
       expect(t.description?.length).toBeGreaterThan(10);
       if (read.includes(t.name)) {
@@ -43,6 +43,8 @@ describe("MCP 계약", () => {
     }
     expect(tools.find((t) => t.name === "update_messages")!.annotations?.destructiveHint).toBe(true);
     expect(tools.find((t) => t.name === "create_folder")!.annotations?.destructiveHint).toBe(false);
+    expect(tools.find((t) => t.name === "apply_plan")!.annotations?.destructiveHint).toBe(true);
+    expect(tools.find((t) => t.name === "undo_job")!.annotations?.destructiveHint).toBe(false);
   });
 
   it("search_messages 입력 schema에 filter 필드 설명이 들어 있다", async () => {
