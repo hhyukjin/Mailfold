@@ -71,6 +71,11 @@
         (AuditEntry.labels, labelsToKeep, reapplyLabels, findTrashOrigin 삭제). 남긴 것: uidMap(옮긴 뒤 새 UID), flags.changed, from 폴더.
         restore를 undo하면 다시 휴지통(trash 사용). 예전 audit 줄의 labels 필드는 무시하고 읽음(테스트 있음).
       - 결과로 보관 메일·다른 폴더 메일·label 폴더에서 지운 Gmail 메일은 그 자리가 아니라 받은편지함으로 돌아옴 (문서화).
+      - 실제 확인 (2026-12-04, gmail2 클래스룸 3통: 업데이트 탭만 2통, 기본+업데이트 1통): update_messages trash → restore → 받은편지함,
+        카테고리(탭)·label·읽음·별표 처음과 같음. restore를 undo_job → 휴지통. 새 trash를 undo_job → 받은편지함, 처음과 같음.
+        trash → restore → undo(restore) 뒤 처음 trash job을 undo하면 3통 모두 "찾지 못함"으로 건너뜀(UID가 바뀌어서, 예상대로).
+        허락된 메일 중 프로모션 탭 메일은 없어 프로모션은 직접 확인 못 함(카테고리 label은 휴지통을 거쳐도 유지됨을 업데이트 탭으로 확인).
+        naver1 AliExpress 2통: 휴지통 5,000통이라 trash 거부(예상대로) → 메일은 프로모션 폴더 그대로. 끝난 뒤 클래스룸 43통 처음과 같음, 휴지통 0통.
 - [x] I. 휴지통 복원 원칙·네이버 표시 제한·원격 쓰기 설계 (2026-12-05, 코드·테스트·문서만, 실제 계정 변경 없음).
       - 복원 원칙: 처음엔 "휴지통 직전 위치로 + 위치 기록"으로 만들었다가 J에서 "항상 받은편지함, 기록 없음"으로 바꿈.
         update_messages도 audit에 최소 기록(uidMap·표시)을 남기고 jobId를 돌려줌 → undo_job 가능.
@@ -87,7 +92,6 @@
 ## 다음에 할 일 후보
 - 원격 쓰기 구현 (architecture §12.1 순서): scope별 tool 등록 → consent scope 선택 → apply_plan OTP → 원격 웹 UI 세션 → 5단계 발송.
 - 네이버 실제 정리: Mailfold-정리 폴더로 move하는 흐름을 지정 테스트 메일로 확인 (표시 제한 확인 포함).
-- restore·단건 jobId undo를 실제 계정 지정 테스트 메일로 확인 (규칙 B: 휴지통 → INBOX).
 - 웹 UI 실제 계정 확인 (지정 테스트 메일로).
 
 ## 작업 방식 메모
