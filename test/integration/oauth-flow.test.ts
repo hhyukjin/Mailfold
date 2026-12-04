@@ -264,4 +264,19 @@ describe("원격 모드 OAuth", () => {
     const r = await fetch(`${base}/mcp`, { method: "POST", headers: { origin: "https://evil.example", "content-type": "application/json" }, body: "{}" });
     expect(r.status).toBe(403);
   });
+
+  it("브라우저 form 제출(같은 Origin)은 통과하고, 승인 화면은 Origin을 보내게 한다", async () => {
+    const ctx = await start();
+    const { client_id } = (await (await register(ctx.base)).json()) as { client_id: string };
+    const a = await beginAuthorize(ctx.base, client_id, pkce().challenge);
+    // no-referrer면 브라우저가 Origin: null을 보내 로그인이 막힙니다.
+    expect(a.headers.get("referrer-policy")).toBe("same-origin");
+    const r = await fetch(`${ctx.base}/oauth/login`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { origin: ctx.base, "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ request_id: a.requestId, password: PASSWORD, otp: ctx.otp(), action: "approve" }),
+    });
+    expect(r.status).toBe(302);
+  });
 });

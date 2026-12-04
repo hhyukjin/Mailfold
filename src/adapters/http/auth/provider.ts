@@ -281,6 +281,8 @@ function setPageHeaders(res: Response) {
     // form 제출 뒤 claude.ai로 redirect해야 해서 form-action은 제한하지 않습니다.
     "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
     "x-frame-options": "DENY",
-    "referrer-policy": "no-referrer",
+    // no-referrer로 두면 브라우저가 form 제출 때 Origin: null을 보내 Origin 검사에 걸립니다.
+    // same-origin은 같은 주소로만 Origin/Referer를 보내고, claude.ai 등 다른 곳에는 보내지 않습니다.
+    "referrer-policy": "same-origin",
   });
 }
