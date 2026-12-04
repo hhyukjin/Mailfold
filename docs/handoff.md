@@ -1,6 +1,6 @@
 # Mailfold 진행 상황과 다음 할 일 (handoff)
 
-갱신: 2026-12-05 01:05 KST. 다음 세션은 이 파일부터 읽고 이어서 진행합니다.
+갱신: 2026-12-05 KST (D~F 완료, G는 사용자 확인 대기). 다음 세션은 이 파일부터 읽고 이어서 진행합니다.
 
 ## 현재 상태
 - GitHub main = b67f444 (Mac과 같음). 테스트 179개 통과.
@@ -34,9 +34,18 @@
       완료 메모: MailService.updateMessages/createFolder + MCP tool 2개 (update_messages는 destructiveHint=true).
       archive: Gmail은 INBOX id만 → 전체보관함, 네이버는 읽음 처리 + notes. 네이버 휴지통 4,900통 이상이면 trash 거부.
       옮긴 메일은 moved[].newId로 바로 쓸 수 있음. 계약 테스트 test/unit/mcp-write.test.ts (7개).
-- [ ] D. PlanStore(메모리 + JSONL 또는 기존 SQLite) + plan_bulk_action (필터 → UID 스냅샷 + fingerprint, TTL 30분, 최대 5000, 보호 규칙: 별표, Gmail 중요, 최근 7일) + 미리 보기 요약.
-- [ ] E. apply_plan (500 UID 배치, 20초 넘으면 jobId 반환) + get_job + AuditLog (COPYUID 매핑 저장).
-- [ ] F. undo_job (audit 기록으로 원래 폴더/flag 복구).
+- [x] D. PlanStore(메모리 + JSONL 또는 기존 SQLite) + plan_bulk_action (필터 → UID 스냅샷 + fingerprint, TTL 30분, 최대 5000, 보호 규칙: 별표, Gmail 중요, 최근 7일) + 미리 보기 요약.
+- [x] E. apply_plan (500 UID 배치, 20초 넘으면 jobId 반환) + get_job + AuditLog (COPYUID 매핑 저장).
+- [x] F. undo_job (audit 기록으로 원래 폴더/flag 복구).
+      D~F 완료 메모 (2026-12-05): 코드는 src/core/bulk.ts 하나(BulkService). plan·job 상태는 메모리, audit은 data/audit.jsonl
+      (MAILFOLD_AUDIT로 변경, 폴더·UID만 기록, 제목·본문 없음) → server 재시작 뒤에도 undo_job 가능, get_job은 불가.
+      - plan: 조건 없으면 거부, 스캔 10,000통·대상 5,000통 한도, 보호(별표·Gmail \Important·최근 7일) 제외 수 보고,
+        Gmail 중복(X-GM-MSGID) 제거, archive는 scope inbox로, 네이버 trash plan은 계정 설정 없이 항상 거부(trashCapVerified 설정은 아직 없음).
+      - apply: fingerprint 일치, 1회만, 만료 거부, 500개 배치 + 실패 시 1회 재시도, 계정별 동시 실행 1개, 20초 넘으면 running.
+        표시 변경은 바꾸기 전 상태를 읽어 실제로 바뀐 UID만 undo 대상으로 기록.
+      - Gmail 전체보관함(\All)에서 move = MOVE 대신 COPY(label만 붙임). update_messages도 같음. Gmail archive undo = 전체보관함→INBOX COPY.
+        → G에서 실제 Gmail로 확인할 것: (1) 전체보관함→label COPY, (2) label→전체보관함 MOVE가 label만 떼는지, (3) 휴지통→원래 폴더 MOVE.
+      - 테스트: test/unit/bulk.test.ts(20), test/unit/mcp-write.test.ts(+2), test/integration/bulk-imap.test.ts(2, 처음 상태와 같음 확인).
 - [ ] G. 실제 계정 테스트: 사용자가 지정한 메일로만, 단건 → 소량 plan/apply/undo 순서.
 - [ ] H. 웹 UI (6단계 계획): 계정·폴더·검색·통계 보기, plan 미리 보기와 apply/undo 버튼.
 
