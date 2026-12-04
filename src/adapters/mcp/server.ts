@@ -191,7 +191,7 @@ export function createMcpServer(service: MailService, bulk: BulkService = new Bu
         "archive(Gmail은 받은편지함에서 빼기, 네이버는 읽음 처리만), mark_read, mark_unread, flag(별표), unflag, " +
         "restore(휴지통 메일을 받은편지함으로. 원래 폴더와 상관없이 항상 받은편지함, 읽음·별표 표시는 그대로). " +
         "옮기면 메일 id가 바뀌므로 결과의 moved[].newId를 쓰세요. 결과의 jobId로 undo_job을 부르면 되돌립니다. " +
-        "네이버는 옮길 폴더(휴지통 포함)가 4,900통 이상이면 거부합니다(IMAP 폴더당 5,000통 표시 제한). 실행 전에 사용자에게 대상과 작업을 확인받으세요.",
+        "네이버는 옮길 폴더가 4,900통 이상이면 거부합니다(IMAP 폴더당 5,000통 표시 제한). 네이버 휴지통은 개수와 상관없이 옮기되, 옮긴 메일이 IMAP에서 안 보이면 failed와 unrecoverable(웹에서 복원할 목록)로 알려 줍니다. 실행 전에 사용자에게 대상과 작업을 확인받으세요.",
       inputSchema: {
         ids: z.array(z.string().min(1)).min(1).max(MAX_UPDATE_IDS).describe(`search_messages 결과의 id (1~${MAX_UPDATE_IDS}개)`),
         action: z.enum(["move", "trash", "archive", "mark_read", "mark_unread", "flag", "unflag", "restore"]),
@@ -208,6 +208,7 @@ export function createMcpServer(service: MailService, bulk: BulkService = new Bu
           ok: r.ok,
           failed: r.failed,
           ...(r.moved ? { moved: r.moved } : {}),
+          ...(r.unrecoverable?.length ? { unrecoverable: r.unrecoverable } : {}),
           ...(r.notes.length ? { notes: r.notes } : {}),
         });
       } catch (e) {
@@ -246,7 +247,7 @@ export function createMcpServer(service: MailService, bulk: BulkService = new Bu
         "조건(filter)에 맞는 메일로 대량 작업 계획을 만듭니다. 메일은 아직 바꾸지 않습니다. " +
         `대상 UID를 그 순간 그대로 저장하고(30분 유효, 최대 ${MAX_PLAN_MESSAGES}통), 별표·Gmail 중요·최근 7일 메일은 includeProtected 없이는 뺍니다. ` +
         "결과의 총 수·계정/폴더별 수·주요 발신자·샘플을 사용자에게 보여 주고 확인받은 뒤 apply_plan을 부르세요. " +
-        "네이버는 옮길 폴더(휴지통 포함)가 4,900통 이상이거나 넣은 뒤 5,000통을 넘으면 거부합니다(IMAP 폴더당 5,000통 표시 제한). 그때는 정리용 폴더(예: Mailfold-정리)로 move를 권하세요.",
+        "네이버는 옮길 폴더가 4,900통 이상이거나 넣은 뒤 5,000통을 넘으면 거부합니다(IMAP 폴더당 5,000통 표시 제한). 네이버 휴지통은 개수로 막지 않지만 한 계획에 1,000통까지이고, 넘으면 조건을 나눠 여러 번 하세요. 결과의 unrecoverable은 메일 웹에서 직접 복원할 메일입니다.",
       inputSchema: {
         action: z.enum(ACTIONS),
         filter: FilterSchema.describe("search_messages와 같은 조건. 조건이 하나도 없으면 거부합니다"),
@@ -356,6 +357,7 @@ function presentJob(j: Job) {
     ...(j.errors.length ? { errors: j.errors.slice(0, 20).map((e) => ({ account: e.account, folder: e.folder, message: e.message, count: e.uids.length })) } : {}),
     ...(j.notes.length ? { notes: j.notes } : {}),
     ...(j.undoneBy ? { undoneBy: j.undoneBy } : {}),
+    ...(j.unrecoverable?.length ? { unrecoverable: j.unrecoverable.slice(0, 100) } : {}),
   };
 }
 

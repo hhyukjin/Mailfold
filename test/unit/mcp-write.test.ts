@@ -78,19 +78,13 @@ describe("쓰기 tool", () => {
     expect(again.failed[0].error).toContain("이미 없습니다");
   });
 
-  it("trash → 휴지통으로 (네이버), 휴지통이 4,900통 이상이면 거부", async () => {
-    const ok = await connect();
-    const [id] = await ids(ok.c, { accounts: ["naver1"], fromDomain: ["aliexpress.com"] });
-    const r = await call(ok.c, "update_messages", { ids: [id], action: "trash" });
+  it("trash → 휴지통으로 (네이버), 휴지통이 5,000통이어도 옮기고 웹 복원 안내를 붙인다", async () => {
+    const full = await connect({ naverTrash: 5000 });
+    const [id] = await ids(full.c, { accounts: ["naver1"], fromDomain: ["aliexpress.com"] });
+    const r = await call(full.c, "update_messages", { ids: [id], action: "trash" });
+    expect(r.ok).toBe(1);
     expect(r.moved[0].folder).toBe("Deleted Messages");
-    await client!.close();
-
-    const full = await connect({ naverTrash: 4900 });
-    const [id2] = await ids(full.c, { accounts: ["naver1"], fromDomain: ["aliexpress.com"] });
-    const blocked = await call(full.c, "update_messages", { ids: [id2], action: "trash" });
-    expect(blocked.ok).toBe(0);
-    expect(blocked.failed[0].error).toContain("4900");
-    expect(full.naver.calls.some((x) => x.startsWith("trash:"))).toBe(false);
+    expect(r.notes.join(" ")).toContain("웹에서만 복원");
   });
 
   it("archive: 네이버는 읽음 처리만, Gmail은 INBOX → 전체보관함", async () => {
@@ -168,12 +162,12 @@ describe("대량 정리 tool (plan → apply → get_job → undo)", () => {
     expect(await ids(c, { accounts: ["naver1"], unread: true })).toEqual(unreadBefore);
   });
 
-  it("네이버 휴지통이 IMAP 표시 제한(5,000)에 가까우면 대량 계획은 거부, 없는 job은 NOT_FOUND", async () => {
+  it("네이버 휴지통이 4,900통이어도 대량 계획은 만들고 안내, 없는 job은 NOT_FOUND", async () => {
     const { c } = await connect({ naverTrash: 4900 });
-    const r = await c.callTool({ name: "plan_bulk_action", arguments: { action: "trash", filter: { accounts: ["naver1"], fromDomain: ["aliexpress.com"] } } });
-    expect(r.isError).toBe(true);
-    expect(json(r).error.message).toContain("5000통까지만");
+    const r = await call(c, "plan_bulk_action", { action: "trash", filter: { accounts: ["naver1"], fromDomain: ["aliexpress.com"] } });
+    expect(r.isError).toBeUndefined();
+    expect(r.warnings.join(" ")).toContain("웹에서만 복원");
     const j = await c.callTool({ name: "get_job", arguments: { jobId: "job_x" } });
     expect(j.isError).toBe(true);
-  });
+  });;
 });

@@ -14,8 +14,44 @@ import type { FolderWithCounts, MessageSummary } from "./types.js";
 
 /** 네이버 IMAP이 한 폴더에서 보여 주는 최대 메일 수 (관찰값) */
 export const IMAP_VISIBLE_LIMIT = 5000;
-/** 이 수 이상인 폴더로는 옮기지 않습니다 (여유 100통) */
+/** 이 수 이상인 폴더로는 옮기지 않습니다 (여유 100통). 휴지통은 예외 (checkTrashRoom) */
 export const FOLDER_GUARD = 4900;
+/** 일반 IMAP(네이버) 휴지통으로 한 번의 작업에서 옮기는 최대 수 (2026-12-04 소유자 결정) */
+export const NAVER_TRASH_JOB_LIMIT = 1000;
+/** 네이버 휴지통에 넣은 메일을 언제까지 꺼낼 수 있는지 안내 */
+export const TRASH_RECOVERY_NOTE =
+  "네이버 휴지통은 IMAP에 최신 5,000통만 보입니다. 이 메일 뒤로 휴지통에 약 5,000통이 더 들어오면 Mailfold로는 꺼낼 수 없고 메일 웹에서만 복원할 수 있습니다.";
+
+/**
+ * 일반 IMAP(네이버) 휴지통으로 adding통을 옮겨도 되는지 확인합니다.
+ * 휴지통은 최신(UID 큰) 5,000통이 보이므로 새로 넣은 메일은 바로 보입니다 (2026-12-04 실측) → 휴지통 개수로는 막지 않고,
+ * 한 작업에서 너무 많이 넣어 자기 메일이 밀려나지 않도록 1,000통까지만 허용합니다. Gmail은 확인하지 않습니다.
+ */
+export function checkTrashRoom(p: MailProvider, adding: number): void {
+  if (p.account.strategy === "gmail") return;
+  if (adding > NAVER_TRASH_JOB_LIMIT) {
+    throw validationError(
+      `[${p.account.id}] 네이버 휴지통으로는 한 번에 ${NAVER_TRASH_JOB_LIMIT.toLocaleString()}통까지만 옮깁니다 (이번 ${adding.toLocaleString()}통).`,
+      "before·from 같은 조건으로 나눠서 여러 번 실행해 주세요.",
+    );
+  }
+}
+
+/** 되돌릴 수 없게 된 메일 (웹에서 직접 복원할 목록) */
+export interface LostMail {
+  account: string;
+  folder: string;
+  subject: string;
+  from: string;
+  date: string;
+}
+
+export function lostMails(account: string, folder: string, before: MessageSummary[], invisible: number[]): LostMail[] {
+  const set = new Set(invisible);
+  return before
+    .filter((m) => set.has(uidOf(m)))
+    .map((m) => ({ account, folder, subject: m.subject, from: m.from.address, date: m.date }));
+}
 
 /**
  * 일반 IMAP 계정에서 destination 폴더에 adding통을 넣어도 IMAP에서 모두 보이는지 미리 확인합니다.

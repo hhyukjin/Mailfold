@@ -35,7 +35,7 @@ export class MemoryProvider implements MailProvider {
 
   constructor(
     readonly account: AccountInfo,
-    private readonly folders: Record<string, { role?: FolderWithCounts["role"]; uidValidity?: string; selectable?: boolean; messages: MemMessage[]; visible?: number }>,
+    private readonly folders: Record<string, { role?: FolderWithCounts["role"]; uidValidity?: string; selectable?: boolean; messages: MemMessage[]; visible?: number; visibleOldest?: boolean }>,
   ) {}
 
   async listFolders(): Promise<FolderWithCounts[]> {
@@ -152,7 +152,9 @@ export class MemoryProvider implements MailProvider {
   private moveUids(folder: string, uidValidity: string, uids: number[], destination: string): MoveResult {
     const src = this.writable(folder, uidValidity);
     const dest = this.folders[destination]!;
-    const set = new Set(uids);
+    // IMAP에서 안 보이는(표시 제한 밖) 메일은 UID로도 다룰 수 없습니다.
+    const shown = new Set(this.visibleOf(src).map((m) => m.uid));
+    const set = new Set(uids.filter((u) => shown.has(u)));
     let next = Math.max(0, ...dest.messages.map((m) => m.uid)) + 1;
     const result: MoveResult = { moved: [], destination, destinationUidValidity: dest.uidValidity ?? "1", uidMap: [] };
     src.messages = src.messages.filter((m) => {
@@ -182,10 +184,14 @@ export class MemoryProvider implements MailProvider {
 
   async close() {}
 
-  /** 네이버 흉내: visible이 있으면 IMAP에는 UID가 작은 순서로 그만큼만 보입니다 (폴더당 5,000통 표시 제한 관찰, 2026-12-04). */
-  private visibleOf(f: { messages: MemMessage[]; visible?: number }): MemMessage[] {
+  /**
+   * 네이버 흉내: visible이 있으면 IMAP에는 UID가 큰(최신) 순서로 그만큼만 보입니다 (2026-12-04 실측: 휴지통 최신 5,000통).
+   * visibleOldest면 반대로 작은 UID만 보여 "옮긴 메일이 안 보이는" 경우를 흉내 냅니다.
+   */
+  private visibleOf(f: { messages: MemMessage[]; visible?: number; visibleOldest?: boolean }): MemMessage[] {
     if (f.visible === undefined) return f.messages;
-    return [...f.messages].sort((a, b) => a.uid - b.uid).slice(0, f.visible);
+    const sorted = [...f.messages].sort((a, b) => a.uid - b.uid);
+    return f.visibleOldest ? sorted.slice(0, f.visible) : sorted.slice(-f.visible);
   }
 
   private folder(path: string) {

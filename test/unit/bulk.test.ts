@@ -14,7 +14,7 @@ import { account, makeMessages, MemoryProvider, type MemMessage } from "../suppo
 
 const NOW = Date.parse("2026-12-05T00:00:00Z");
 
-function setup(opts: { naverInbox?: MemMessage[]; naverTrash?: { messages: MemMessage[]; visible?: number }; batchSize?: number; waitMs?: number; audit?: MemoryAuditLog } = {}) {
+function setup(opts: { naverInbox?: MemMessage[]; naverTrash?: { messages: MemMessage[]; visible?: number; visibleOldest?: boolean }; batchSize?: number; waitMs?: number; audit?: MemoryAuditLog } = {}) {
   const naver = new MemoryProvider(account("naver1", "imap"), {
     INBOX: {
       role: "inbox",
@@ -88,17 +88,40 @@ describe("plan_bulk_action (D)", () => {
     expect(g.totals.messages).toBe(5);
   });
 
-  it("네이버 휴지통이 4,900통 이상(IMAP 표시 제한 5,000)이면 plan에서 거부하고 정리용 폴더를 안내, Gmail은 허용", async () => {
+  it("네이버 휴지통: 8,000통(IMAP 5,000)이어도 계획하고 안내를 붙임, 한 계획 1,000통 초과는 거부 (§6.3.3)", async () => {
     const full = setup({ naverTrash: { messages: makeMessages(8000, (i) => ({ uid: 1000 + i })), visible: 5000 } });
     const f = { accounts: ["naver1"], fromDomain: ["aliexpress.com"] };
-    const err = await full.bulk.plan({ action: "trash", filter: f }).catch((e: MailfoldError) => e);
+    const p = await full.bulk.plan({ action: "trash", filter: f });
+    expect(p.totals.messages).toBe(6);
+    expect(p.warnings.join(" ")).toContain("웹에서만 복원");
+    const many = setup({ naverInbox: makeMessages(1001, () => ({ from: "ad@aliexpress.com", date: "2025-01-01T00:00:00.000Z" })) });
+    const err = await many.bulk.plan({ action: "trash", filter: f }).catch((e: MailfoldError) => e);
     expect(err).toMatchObject({ code: "VALIDATION" });
-    expect((err as MailfoldError).hint).toContain("Mailfold-정리");
-    expect(await code(full.bulk.plan({ action: "trash", filter: { accounts: ["gmail2"], from: ["classroom"] } }))).toBe("OK");
-    // 여유가 있으면 네이버도 계획할 수 있고, 넣은 뒤 5,000통을 넘으면 거부
-    expect(await code(setup().bulk.plan({ action: "trash", filter: f }))).toBe("OK");
-    const near = setup({ naverTrash: { messages: makeMessages(4996, (i) => ({ uid: 1000 + i })) } });
-    expect(await code(near.bulk.plan({ action: "trash", filter: f }))).toBe("VALIDATION");
+    expect((err as MailfoldError).message).toContain("1,000통까지만");
+    const ok = setup({ naverInbox: makeMessages(1000, () => ({ from: "ad@aliexpress.com", date: "2025-01-01T00:00:00.000Z" })) });
+    expect(await code(ok.bulk.plan({ action: "trash", filter: f }))).toBe("OK");
+  });
+
+  it("네이버 휴지통 apply: 휴지통이 5,000통이어도 옮기고 새 메일은 보여서 되돌릴 수 있다", async () => {
+    const { bulk, naver } = setup({ naverTrash: { messages: makeMessages(5000, (i) => ({ uid: 1000 + i })), visible: 5000 } });
+    const p = await bulk.plan({ action: "trash", filter: { accounts: ["naver1"], fromDomain: ["aliexpress.com"] } });
+    const job = await bulk.apply(p.id, p.fingerprint);
+    expect(job).toMatchObject({ status: "done", progress: { done: 6, failed: 0 } });
+    expect(job.notes.join(" ")).toContain("웹에서만 복원");
+    const undo = await bulk.undo(job.id);
+    expect(undo.progress).toMatchObject({ done: 6, skipped: 0 });
+    expect((await subjects(naver, "INBOX")).length).toBe(12);
+  });
+
+  it("네이버 휴지통에 넣은 뒤 5,000통이 더 들어와 밀려나면 undo는 건너뛰고 웹 복원 안내", async () => {
+    const { bulk, naver } = setup({ naverTrash: { messages: makeMessages(4990, (i) => ({ uid: 1000 + i })), visible: 5000 } });
+    const p = await bulk.plan({ action: "trash", filter: { accounts: ["naver1"], fromDomain: ["aliexpress.com"] } });
+    const job = await bulk.apply(p.id, p.fingerprint);
+    const trash = (naver as unknown as { folders: Record<string, { messages: MemMessage[] }> }).folders["Deleted Messages"]!;
+    trash.messages.push(...makeMessages(5000, (i) => ({ uid: 90000 + i })));
+    const undo = await bulk.undo(job.id);
+    expect(undo.progress).toMatchObject({ done: 0, skipped: 6 });
+    expect(undo.notes.join(" ")).toContain("웹에서만 복원");
   });
 
   it("move도 같은 규칙: 옮길 폴더가 4,900통 이상이면 거부", async () => {
@@ -315,7 +338,7 @@ describe("undo_job (F)", () => {
 describe("옮긴 뒤 IMAP에서 보이는지 확인 (네이버 5,000통 표시 제한)", () => {
   it("대량: 옮긴 메일이 안 보이면 그 배치에서 멈추고 NOT_VISIBLE, 남은 배치는 처리하지 않는다", async () => {
     // 휴지통에 4,000통이 있지만 IMAP에는 4,001통까지만 보인다고 가정 → 두 번째부터 안 보임
-    const { bulk, naver } = setup({ batchSize: 2, naverTrash: { messages: makeMessages(4000, (i) => ({ uid: 1000 + i })), visible: 4001 } });
+    const { bulk, naver } = setup({ batchSize: 2, naverTrash: { messages: makeMessages(4000, (i) => ({ uid: 1000 + i })), visible: 4001, visibleOldest: true } });
     const p = await bulk.plan({ action: "trash", filter: { accounts: ["naver1"], fromDomain: ["aliexpress.com"] } });
     const job = await bulk.apply(p.id, p.fingerprint);
     expect(job.status).toBe("partial");
@@ -324,14 +347,18 @@ describe("옮긴 뒤 IMAP에서 보이는지 확인 (네이버 5,000통 표시 �
     expect(job.errors[0]!.message).toContain("IMAP에서 보이지 않아");
     expect(job.notes.join(" ")).toContain("멈췄습니다");
     expect(writes(naver).filter((c) => c.startsWith("trash:")).length).toBe(1);
+    expect(job.unrecoverable).toHaveLength(1);
+    expect(job.unrecoverable![0]).toMatchObject({ account: "naver1", folder: "INBOX", from: "ad@aliexpress.com" });
   });
 
   it("단건: 안 보이는 메일은 failed로 알린다", async () => {
-    const { service } = setup({ naverTrash: { messages: makeMessages(10, (i) => ({ uid: 1000 + i })), visible: 10 } });
+    const { service } = setup({ naverTrash: { messages: makeMessages(10, (i) => ({ uid: 1000 + i })), visible: 10, visibleOldest: true } });
     const { items } = await service.search({ accounts: ["naver1"], fromDomain: ["aliexpress.com"] }, { limit: 2 });
     const r = await service.updateMessages(items.map((m) => m.id), "trash");
     expect(r.ok).toBe(0);
     expect(r.failed.map((f) => f.error).join(" ")).toContain("보이지 않아");
+    expect(r.unrecoverable).toHaveLength(2);
+    expect(r.unrecoverable![0]!.subject).toBeTruthy();
   });
 });
 

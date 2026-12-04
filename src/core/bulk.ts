@@ -14,7 +14,7 @@ import { normalizeFilter, type Filter } from "./filter.js";
 import type { MailService, UpdateAction } from "./mail-service.js";
 import type { AuditEntry, AuditLog, FlagChange, MailProvider, MoveResult } from "./ports.js";
 import type { FolderWithCounts, MessageSummary, PartialFailure } from "./types.js";
-import { checkFolderRoom, differs, gmailSafeMove, invisibleAfterMove, newId, notVisibleError, restoreTarget, uidOf } from "./write-guards.js";
+import { checkFolderRoom, checkTrashRoom, differs, gmailSafeMove, invisibleAfterMove, lostMails, newId, notVisibleError, restoreTarget, TRASH_RECOVERY_NOTE, uidOf, type LostMail } from "./write-guards.js";
 
 export { gmailSafeMove } from "./write-guards.js";
 
@@ -69,6 +69,8 @@ export interface Job {
   undoneBy?: string;
   /** 되돌릴 수 없는 결과가 나와 남은 배치를 멈췄으면 true */
   halted?: boolean;
+  /** 옮겼지만 IMAP에서 안 보여 메일 웹에서 직접 복원해야 하는 메일 */
+  unrecoverable?: LostMail[];
 }
 
 export interface BulkOptions {
@@ -258,14 +260,14 @@ export class BulkService {
     }
 
     // 일반 IMAP(네이버): 옮긴 뒤 폴더가 5,000통을 넘으면 IMAP에서 안 보여 되돌릴 수 없으므로 미리 거부합니다.
-    // 휴지통도 같은 규칙입니다 (네이버 휴지통이 4,900통 이상이면 거부 → 웹에서 비우거나 정리용 폴더로 move).
+    // 휴지통은 최신 5,000통이 보여 개수로 막지 않고, 한 작업에 1,000통까지만 (§6.3.3).
     for (const [account, n] of Object.entries(byAccount)) {
-      if (action === "move") await checkFolderRoom(this.service.provider(account)!, destination!, n);
-      if (action === "trash") {
-        const p = this.service.provider(account)!;
-        const trash = (await foldersOf(p)).find((f) => f.role === "trash");
-        if (trash) await checkFolderRoom(p, trash.path, n);
-      }
+      const p = this.service.provider(account)!;
+      if (action === "move") await checkFolderRoom(p, destination!, n);
+      if (action === "trash") checkTrashRoom(p, n);
+    }
+    if (action === "trash" && Object.keys(byAccount).some((a) => this.service.provider(a)!.account.strategy !== "gmail")) {
+      warnings.push(TRASH_RECOVERY_NOTE);
     }
 
     const plan: Plan = {
@@ -356,9 +358,11 @@ export class BulkService {
       try {
         const r = await this.retryOnce(() => this.applyBatch(job, plan, provider, t, batch));
         job.progress.done += r.done - r.invisible.length;
+        if (plan.action === "trash" && provider.account.strategy !== "gmail" && r.done > 0 && !job.notes.includes(TRASH_RECOVERY_NOTE)) job.notes.push(TRASH_RECOVERY_NOTE);
         job.progress.skipped += batch.length - r.done;
         if (r.invisible.length) {
           this.fail(job, t.account, t.folder, r.invisible, notVisibleError(t.account, r.destination ?? "?", r.invisible.length));
+          if (r.lost?.length) job.unrecoverable = [...(job.unrecoverable ?? []), ...r.lost];
           job.halted = true;
           return;
         }
@@ -375,7 +379,7 @@ export class BulkService {
     }
   }
 
-  private async applyBatch(job: Job, plan: Plan, p: MailProvider, t: PlanTarget, uids: number[]): Promise<{ done: number; invisible: number[]; destination?: string }> {
+  private async applyBatch(job: Job, plan: Plan, p: MailProvider, t: PlanTarget, uids: number[]): Promise<{ done: number; invisible: number[]; destination?: string; lost?: LostMail[] }> {
     const gmail = p.account.strategy === "gmail";
     const change = flagChangeFor(plan.action, gmail);
     if (change) {
@@ -398,12 +402,13 @@ export class BulkService {
     const folders = await p.listFolders({ withCounts: false });
     let dest: string;
     if (plan.action === "trash") {
-      // Gmail은 휴지통으로 옮기면 label(받은편지함 포함)이 모두 떨어지므로 먼저 기록해 둡니다.
-      const trash = folders.find((f) => f.role === "trash");
-      if (trash) await checkFolderRoom(p, trash.path, uids.length);
+      checkTrashRoom(p, uids.length);
+      // 네이버: 안 보이면 웹에서 복원할 수 있게 제목·보낸이·날짜를 미리 읽어 둡니다 (옮긴 뒤에는 읽을 수 없음).
+      const before = gmail ? [] : await p.fetchSummaries(t.folder, t.uidValidity, uids);
       const r = await p.trash(t.folder, t.uidValidity, uids);
       this.auditMove(job, t, "move", r);
-      return { done: r.moved.length, invisible: await invisibleAfterMove(p, r), destination: r.destination };
+      const invisible = await invisibleAfterMove(p, r);
+      return { done: r.moved.length, invisible, destination: r.destination, lost: lostMails(t.account, t.folder, before, invisible) };
     }
     if (plan.action === "archive") {
       const all = folders.find((f) => f.role === "all");
@@ -486,6 +491,7 @@ export class BulkService {
       await checkFolderRoom(p, inbox, uids.length);
       const r = await p.move(target.folder, target.uidValidity, uids, inbox);
       this.auditMove(job, { account: e.account, ...target }, "move", r);
+      if (p.account.strategy !== "gmail" && r.moved.length < uids.length && !job.notes.includes(TRASH_RECOVERY_NOTE)) job.notes.push(TRASH_RECOVERY_NOTE);
       if (e.from.folder !== inbox && r.moved.length && !job.notes.includes(RESTORE_NOTE)) job.notes.push(RESTORE_NOTE);
       return r.moved.length;
     }

@@ -9,7 +9,7 @@ import { asMailfoldError, MailfoldError, notFoundError, unsupportedError, valida
 import { normalizeFilter, type Filter } from "./filter.js";
 import { decodeMessageRef, encodeMessageRef, type MessageRef } from "./message-ref.js";
 import type { AuditEntry, AuditLog, CreateFolderResult, FlagChange, MailProvider, MoveResult } from "./ports.js";
-import { checkFolderRoom, differs, FOLDER_GUARD, gmailSafeMove, invisibleAfterMove, newId, restoreTarget, uidOf } from "./write-guards.js";
+import { checkFolderRoom, checkTrashRoom, differs, gmailSafeMove, invisibleAfterMove, lostMails, newId, restoreTarget, TRASH_RECOVERY_NOTE, uidOf, type LostMail } from "./write-guards.js";
 import { resolveExplicitFolders, resolveScope } from "./scope.js";
 import { aggregate, type GroupBy, type Metric, type StatsResult } from "./stats.js";
 import type {
@@ -64,8 +64,6 @@ export interface StatsReport extends StatsResult {
 
 /** update_messages가 한 번에 받는 최대 메일 수 (§8.2) */
 export const MAX_UPDATE_IDS = 50;
-/** 일반 IMAP(네이버) 폴더(휴지통 포함)가 이 수 이상이면 옮기지 않습니다 (IMAP 표시 제한 5,000, §6.3.3) */
-export const TRASH_GUARD = FOLDER_GUARD;
 
 export type UpdateAction = "move" | "trash" | "archive" | "mark_read" | "mark_unread" | "flag" | "unflag";
 /** update_messages만: 휴지통 메일을 받은편지함으로 (§7.5) */
@@ -79,6 +77,8 @@ export interface UpdateResult {
   failed: Array<{ id: string; error: string }>;
   /** 옮긴 메일의 새 id. 서버가 새 UID를 알려 주지 않으면 newId 없이 folder만 */
   moved?: Array<{ id: string; folder: string; newId?: string }>;
+  /** 옮겼지만 IMAP에서 안 보여 메일 웹에서 직접 복원해야 하는 메일 */
+  unrecoverable?: LostMail[];
   notes: string[];
 }
 
@@ -295,8 +295,9 @@ export class MailService {
         const done = await this.applyUpdate(provider, ref, uids, action, opts.destination?.trim(), result.notes, (e) => record({ account: ref.account, ...e }));
         const doneSet = new Set(done.uids);
         const invisible = new Set(done.invisible ?? []);
+        if (done.lost?.length) result.unrecoverable = [...(result.unrecoverable ?? []), ...done.lost];
         for (const [uid, id] of byUid) {
-          if (invisible.has(uid)) result.failed.push({ id, error: "옮겼지만 IMAP에서 보이지 않아 Mailfold로는 되돌릴 수 없습니다. 메일 웹에서 확인해 주세요 (네이버 폴더당 5,000통 표시 제한 추정)." });
+          if (invisible.has(uid)) result.failed.push({ id, error: "옮겼지만 IMAP에서 보이지 않아 Mailfold로는 되돌릴 수 없습니다. 메일 웹에서 직접 복원해 주세요 (unrecoverable에 제목·보낸이·날짜)." });
           else if (doneSet.has(uid)) result.ok++;
           else result.failed.push({ id, error: "메일이 이미 없습니다 (옮겨졌거나 지워졌을 수 있습니다)." });
         }
@@ -329,7 +330,7 @@ export class MailService {
     destination: string | undefined,
     notes: string[],
     record: (e: Omit<AuditEntry, "at" | "jobId" | "via" | "action" | "ok" | "account">) => void,
-  ): Promise<{ uids: number[]; moves?: MoveResult[]; invisible?: number[] }> {
+  ): Promise<{ uids: number[]; moves?: MoveResult[]; invisible?: number[]; lost?: LostMail[] }> {
     const from = (moved: number[]) => ({ folder: ref.mailbox, uidValidity: ref.uidValidity, uids: moved });
     const to = (r: MoveResult) => ({ folder: r.destination, ...(r.destinationUidValidity ? { uidValidity: r.destinationUidValidity } : {}), uidMap: r.uidMap });
     const flags = async (change: FlagChange) => {
@@ -361,11 +362,13 @@ export class MailService {
         return moved(r.kind, r.result);
       }
       case "trash": {
-        if (!gmail) {
-          const trash = (await provider.listFolders()).find((f) => f.role === "trash");
-          if (trash) await checkFolderRoom(provider, trash.path, uids.length);
-        }
-        return moved("move", await provider.trash(ref.mailbox, ref.uidValidity, uids));
+        if (gmail) return moved("move", await provider.trash(ref.mailbox, ref.uidValidity, uids));
+        // 네이버: 휴지통 개수로는 막지 않고(최신 5,000통이 보임) 한 작업 1,000통까지. 안 보이면 웹 복원 목록을 돌려줍니다 (§6.3.3).
+        checkTrashRoom(provider, uids.length);
+        const before = await provider.fetchSummaries(ref.mailbox, ref.uidValidity, uids);
+        const out = await moved("move", await provider.trash(ref.mailbox, ref.uidValidity, uids));
+        if (out.uids.length > (out.invisible?.length ?? 0) && !notes.includes(TRASH_RECOVERY_NOTE)) notes.push(TRASH_RECOVERY_NOTE);
+        return { ...out, lost: lostMails(ref.account, ref.mailbox, before, out.invisible ?? []) };
       }
       case "archive": {
         if (!gmail) {
