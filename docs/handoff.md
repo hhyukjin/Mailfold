@@ -55,17 +55,30 @@
       - 대량(3통씩): naver1 move/mark_read/flag, gmail2 trash/move/mark_read 모두 plan→apply→get_job→undo 후 처음 상태와 같음.
       - 발견한 버그: Gmail은 휴지통으로 옮기면 label(\Inbox 포함)을 모두 뗌 → undo 뒤 전체보관함에만 남음(받은편지함에서 사라짐).
         고침: trash 전에 label을 audit에 기록하고 undo 때 INBOX·사용자 label 폴더로 COPY. 영향받은 3통은 INBOX label을 다시 붙여 복구.
-        update_messages trash는 기록이 없어 Gmail 휴지통에서 꺼낼 때 INBOX로 직접 옮겨야 함 (전체보관함으로 옮기면 보관 상태).
+        update_messages trash는 기록이 없어 Gmail 휴지통에서 꺼낼 때 INBOX로 직접 옮겨야 함 (전체보관함으로 옮기면 보관 상태). → I에서 해결(단건도 기록, restore).
       - 남은 것: Mailfold-테스트 폴더(naver1, gmail2)는 비어 있고 지우지 않음. 테스트 스크립트는 저장소에 넣지 않음.
 - [x] H. 웹 UI (6단계 계획): 계정·폴더·검색·통계 보기, plan 미리 보기와 apply/undo 버튼.
       완료 메모 (2026-12-05): 로컬 HTTP 모드에서 /ui (src/adapters/http/ui/, 빌드 없는 HTML/CSS/JS) + /api (src/adapters/http/api.ts).
       POST는 같은 Origin + X-Mailfold: 1 header 필수, CSP default-src 'self'. 원격 모드에는 /ui·/api 없음 (테스트로 확인).
       테스트: test/integration/web-ui.test.ts (6), oauth-flow에 원격 404 테스트 1개. 데모 데이터로 화면 확인 (다크·라이트·모바일).
       실제 계정으로 UI를 눌러 본 적은 아직 없음.
+- [x] I. 휴지통 복원 원칙·네이버 표시 제한·원격 쓰기 설계 (2026-12-05, 코드·테스트·문서만, 실제 계정 변경 없음).
+      - 복원 원칙 (architecture §7.5): 휴지통에 넣기 직전 위치로(Gmail은 label 다시 붙임), 읽음·별표는 그대로.
+        기록이 없으면 받은편지함으로(읽음 표시 그대로). update_messages도 audit에 기록하고 jobId를 돌려줌 → undo_job 가능.
+        새 action restore (update_messages, /api/update, 웹 UI 휴지통 메일 "복원" 버튼). restore도 기록됨.
+        app.ts에서 MailService와 BulkService가 같은 audit(data/audit.jsonl)을 씀.
+      - 네이버 (architecture §6.3): 웹 약 8,000통 vs IMAP 5,000통 관찰 → IMAP 폴더당 5,000통 표시 제한으로 결론.
+        공통 규칙 core/write-guards.ts: 옮길 폴더(휴지통 포함)가 4,900통 이상이거나 넣은 뒤 5,000 초과면 거부(단건·plan·apply 배치마다).
+        옮긴 뒤 COPYUID 새 UID가 안 보이면 단건은 failed, 대량은 그 배치 NOT_VISIBLE 실패 + job 멈춤(남은 배치 미처리).
+        trashCapVerified gate는 없앰 → 네이버 대량 trash도 위 규칙을 지키면 허용(지금 휴지통 5,000이라 사실상 거부). 권장: Mailfold-정리 폴더로 move.
+      - 원격 쓰기 권한 설계만 (architecture §12.1): scope mail.read / mail.write / mail.send, 동의 화면 문구, scope별 tool 노출,
+        발송 미리 보기+확인, 원격 웹 UI는 OAuth 로그인 세션 뒤에만, 원격 대량 적용은 OTP 재입력. 구현은 아직(원격은 계속 읽기 전용).
+      - 테스트: bulk.test.ts(+10, 1개 수정), mcp-write.test.ts(+1, 1개 수정). 전체 242개 통과. memory provider에 visible(표시 제한 흉내) 추가.
 
 ## 다음에 할 일 후보
-- 원격 모드 권한: OAuth scope가 mail.read뿐이라 원격 /mcp는 읽기 tool 5개만 노출하도록 막아 둠 (2026-12-05). 휴대폰에서도 쓰기가 필요하면 mail.write scope와 동의 화면 문구를 추가할 것 (결정 필요).
-- 네이버 휴지통 상한 확인 절차 (architecture §6.3.2) 후 trashCapVerified 설정 추가.
+- 원격 쓰기 구현 (architecture §12.1 순서): scope별 tool 등록 → consent scope 선택 → apply_plan OTP → 원격 웹 UI 세션 → 5단계 발송.
+- 네이버 실제 정리: Mailfold-정리 폴더로 move하는 흐름을 지정 테스트 메일로 확인 (표시 제한 확인 포함).
+- restore·단건 jobId undo를 실제 계정 지정 테스트 메일로 확인.
 - 웹 UI 실제 계정 확인 (지정 테스트 메일로).
 
 ## 작업 방식 메모

@@ -237,7 +237,9 @@ interface AuditEntry {                    // 한 줄 = 한 배치. 되돌리기(
 }
 ```
 
-Gmail과 네이버 모두 `UIDPLUS`를 지원하므로(probe 확인), 휴지통으로 옮긴 뒤 **새 UID를 기록**해 둘 수 있습니다. 이것으로 나중에 `undo_job`(휴지통 → 원래 폴더)을 만들 수 있습니다.
+Gmail과 네이버 모두 `UIDPLUS`를 지원하므로(probe 확인), 휴지통으로 옮긴 뒤 **새 UID를 기록**해 둘 수 있습니다. 이것으로 `undo_job`(휴지통 → 원래 폴더)을 만듭니다.
+
+실제 구현(`core/ports.ts`)은 배치 대신 `kind: "move" | "copy" | "flags"`, `to.uidMap`(옛 UID → 새 UID), `flags.changed`(실제로 바뀐 UID만), Gmail 휴지통 이동 때의 `labels`(원래 UID → 받은편지함·사용자 label)를 남깁니다. 대량(apply)과 단건(update_messages)이 **같은 audit**(기본 `data/audit.jsonl`)에 기록하고, 둘 다 jobId로 `undo_job`을 부를 수 있습니다.
 
 ---
 
@@ -279,23 +281,29 @@ Gmail과 네이버 모두 `UIDPLUS`를 지원하므로(probe 확인), 휴지통�
 - 휴지통: `Deleted Messages`(server \Trash)로 `MOVE`.
 - 보관: `\Seen` 추가만 하고 폴더는 그대로 (기존 결정).
 - `gmailQuery`는 오류로 거부합니다.
-- probe에서 naver1 휴지통이 정확히 5,000통이었습니다. 네이버 휴지통에 개수 상한이 있다면, 대량으로 휴지통에 옮길 때 **오래된 휴지통 메일이 밀려 영구 삭제**될 수 있습니다. 아직 확인되지 않았습니다 (Q4).
+- probe에서 naver1 휴지통이 정확히 5,000통이었습니다. 처음에는 휴지통 **저장 상한**(넘으면 오래된 메일이 밀려 영구 삭제)을 의심했지만, 아래 관찰로 **IMAP 표시 제한**으로 결론 냈습니다 (Q4).
 
-#### 6.3.1 확인되기 전까지의 안전 장치 (gate)
-- 계정 설정에 `trashCapVerified`(기본 `false`)를 둡니다. 네이버 계정에서 이 값이 `false`이면:
-  - `plan_bulk_action(action: "trash")`는 **계획을 만들지 않고** 이유와 확인 절차를 안내합니다.
-  - 단건·소량 휴지통 이동(`update_messages`, 최대 50통)은 허용하되, 휴지통이 4,900통 이상이면 거부합니다. 상한이 있더라도 밀려날 수 있는 메일 수를 0으로 만들기 위함입니다.
-  - 읽음 처리, 보관(=읽음 처리)은 휴지통과 무관하므로 그대로 허용합니다.
-- 상한이 없다고 확인되면 `trashCapVerified: true`로 바꾸고, 상한이 있다고 확인되면 그 값(`trashCap: 5000`)을 적어 plan이 "현재 휴지통 수 + 이번 이동 수 ≤ 상한"일 때만 만들어지게 합니다.
+#### 6.3.1 관찰 (2026-12-04, 소유자 확인)
+- 네이버 메일 웹에서 naver1 휴지통을 직접 열어 보니 **약 8,000통**이 들어 있었습니다. 같은 때 IMAP(`STATUS`, `SEARCH`)으로는 **5,000통**만 보였습니다.
+- 따라서 네이버 IMAP은 **폴더당 최대 5,000통까지만 보여 주는 것**으로 봅니다. 저장 상한이 5,000은 아닙니다 (웹에 8,000통).
+- 보이는 5,000통이 어떤 기준(오래된 순/최신 순)으로 정해지는지는 확인하지 않았습니다. 테스트용 provider는 UID가 작은 순서로 N통만 보이게 흉내 냅니다(`visible`).
+- 이 제한은 휴지통만이 아니라 **모든 폴더**에 해당한다고 가정합니다 (확인 전까지 안전한 쪽).
 
-#### 6.3.2 상한 확인 절차 (실제 메일이 사라질 위험 0)
-1. **웹 화면과 비교 (위험 없음, 사용자 1분)**: 네이버 메일 웹에서 naver1 휴지통의 메일 수를 봅니다. 5,000통보다 많으면 IMAP이 **보여 주는 개수만** 5,000으로 제한되는 것이고, 저장 상한이 아닙니다. 이 경우 IMAP으로 보이지 않는 메일이 있다는 뜻이므로 그 사실만 기록합니다. 같은 화면의 환경설정에서 "휴지통 자동 비우기" 같은 설정이 있는지도 함께 확인합니다.
-2. **웹도 5,000통이면 실험 (2단계 시작 때, Claude가 실행)**: 휴지통이 45통뿐인 naver2에서 합니다.
-   1. naver2 휴지통의 실제 메일을 새 폴더 `Mailfold-휴지통백업`으로 **먼저 옮겨** 휴지통에 실제 메일이 하나도 없게 합니다.
-   2. 새 폴더 `Mailfold-테스트`에 아주 작은 테스트 메일(수백 바이트)을 IMAP `APPEND`로 5,010통 만듭니다 (발송이 아니므로 아무에게도 가지 않습니다. 전체 약 2~3MB).
-   3. 테스트 메일을 휴지통으로 옮기고 휴지통 메일 수가 5,000에서 멈추는지, 무엇이 사라지는지 봅니다.
-   4. 결과와 상관없이 테스트 메일을 정리하고, 백업 폴더의 메일을 휴지통으로 되돌린 뒤 빈 폴더를 지웁니다.
-   - 이 실험에서 밀려날 수 있는 것은 테스트 메일뿐입니다. 실행 전에 사용자 승인을 받습니다.
+#### 6.3.2 위험: "옮겼는데 IMAP에서 안 보이는 메일"
+- 5,000통이 넘는 폴더로 옮기면, 옮긴 메일이 IMAP에서 보이지 않을 수 있습니다. 그러면 Mailfold는 그 메일을 **찾지도, 되돌리지도 못합니다** (undo_job·restore 불가). 메일 자체는 웹에 남아 있습니다.
+- 메일이 지워지는 것은 아니지만, "되돌릴 수 있다"는 약속이 깨지므로 미리 막고, 그래도 생기면 바로 멈춥니다.
+
+#### 6.3.3 정책 (일반 IMAP 공통 규칙, `core/write-guards.ts`)
+1. **옮기기 전 확인 (`checkFolderRoom`)**: 옮길 폴더(휴지통 포함, move·trash·archive·restore 모두)의 IMAP 메일 수가 **4,900통 이상**이거나, 이번에 넣으면 **5,000통을 넘으면** 거부합니다. `update_messages`, `plan_bulk_action`, `apply_plan`(배치마다) 모두 같은 규칙입니다.
+   - 휴지통이 막혔을 때 안내: "메일 웹에서 휴지통을 비우거나, 휴지통 대신 정리용 폴더(예: `Mailfold-정리`)로 move한 뒤 나중에 웹에서 한꺼번에 지워 주세요."
+   - 다른 폴더가 막혔을 때 안내: 웹에서 그 폴더를 정리하거나 새 폴더(예: `Mailfold-정리-2`)를 만들어 옮기기.
+2. **옮긴 뒤 확인 (`invisibleAfterMove`)**: 4,900통 미만이어도, 서버가 알려 준 새 UID(COPYUID)로 destination을 다시 읽어 **실제로 보이는지** 확인합니다.
+   - 대량(apply): 안 보이는 메일이 하나라도 있으면 그 배치를 `NOT_VISIBLE` 실패로 기록하고 **job을 멈춥니다** (남은 배치는 처리하지 않음, job 메모에 남은 수). 안 보인 메일의 원래 UID는 job `errors[].uids`와 audit에 남습니다 (되돌릴 수 없는 목록).
+   - 단건(update_messages): 안 보이는 메일은 `failed`로 돌려주고 이유를 적습니다.
+   - 서버가 새 UID를 알려 주지 않으면 확인할 수 없어 통과시킵니다 (네이버·Gmail 모두 UIDPLUS 지원, probe 확인).
+3. **네이버 정리 권장 경로**: 휴지통 대신 `Mailfold-정리` 폴더로 **move** → 확인 후 웹에서 그 폴더를 비우기. 휴지통이 이미 5,000통(웹 8,000통)이라 휴지통 이동은 지금 거의 항상 거부됩니다.
+4. Gmail은 이 제한이 없어 확인하지 않습니다.
+- 이전의 `trashCapVerified` gate(네이버 휴지통 대량 이동 전면 거부)와 저장 상한 실험 절차는 위 관찰로 필요 없어져 없앴습니다. 대량 휴지통 이동도 1번 규칙을 지키면 허용합니다.
 
 ### 6.4 MailProvider port (core가 보는 interface)
 
@@ -355,6 +363,19 @@ claude.ai 커넥터의 tool 실행 제한 시간은 약 300초이고 결과 크�
 - `apply_plan`은 **최대 20초** 기다리고, 그 안에 끝나면 결과를, 아니면 `jobId`와 진행률을 돌려줍니다.
 - job은 server 프로세스 안에서 계속 돌고, 상태는 plan-store에 저장합니다.
 
+### 7.5 휴지통 복원 원칙 (2026-12-05 확정)
+- **원칙**: 휴지통에서 꺼낸 메일은 **휴지통에 넣기 직전 위치**로 돌아갑니다. 받은편지함에 있었으면 받은편지함, 전체보관함(Gmail 보관된 메일)에 있었으면 전체보관함, 다른 폴더·label에 있었으면 그 폴더·label.
+- **읽음·별표 표시는 건드리지 않습니다** (휴지통에 있는 동안 바뀌지 않았다면 원래 그대로).
+- 위치를 아는 방법: audit에 남은 "휴지통으로 옮긴 기록"(원래 폴더, 휴지통에서의 새 UID, Gmail label). 단건 휴지통 이동도 기록하므로 Mailfold로 지운 메일은 모두 알 수 있습니다.
+- Gmail: 휴지통으로 옮기면 받은편지함(`\Inbox`)을 포함한 모든 label이 떨어집니다 (실제 계정에서 확인). 그래서 옮기기 전에 label을 기록하고, 꺼낼 때 원래 폴더로 옮긴 뒤 각 label 폴더로 COPY해 다시 붙입니다.
+- **기록이 없을 때**(메일 웹이나 다른 앱에서 지운 메일, audit 파일을 지운 경우): **받은편지함**으로 옮기고 읽음 표시는 그대로 둡니다. 결과 notes에 "N통은 기록이 없어 받은편지함으로" 알립니다.
+  - 이유: 어디 있었는지 모를 때 가장 눈에 잘 띄는 곳이 받은편지함이고, 사용자가 다시 정리할 수 있습니다. 읽음 표시는 실제 상태를 알 수 없으므로 바꾸지 않는 편이 안전합니다 (지운 메일이 대개 읽은 메일이라는 가정에 기대지 않음).
+- 쓰는 곳:
+  - `undo_job(jobId)`: 그 job이 옮긴 메일 전체를 기록대로 되돌립니다 (단건 update_messages 결과의 jobId도 가능).
+  - `update_messages(action: "restore")`: 휴지통 메일 id를 넘기면 메일마다 가장 최근 기록의 원래 폴더로, 없으면 받은편지함으로. 휴지통 밖 메일은 거부합니다. restore도 기록되어 jobId로 되돌릴(다시 휴지통으로) 수 있습니다.
+  - 웹 UI: 휴지통 폴더 메일의 상세 화면에 "복원" 버튼.
+- 원래 폴더가 지금 없으면 받은편지함으로 보냅니다. 일반 IMAP은 §6.3.3 규칙(4,900통)을 똑같이 지킵니다.
+
 ---
 
 ## 8. MCP tool 설계
@@ -379,8 +400,8 @@ claude.ai 커넥터의 tool 실행 제한 시간은 약 300초이고 결과 크�
 | 6 | `plan_bulk_action` | 읽기 | 2 | 대량 작업 미리 보기, planId 발급 |
 | 7 | `apply_plan` | **쓰기** | 2 | 계획 실행 |
 | 8 | `get_job` | 읽기 | 2 | 실행 진행률·결과 |
-| 9 | `update_messages` | **쓰기** | 2 | 몇 통(최대 50)을 id로 직접 휴지통/보관/읽음 처리 |
-| 10 | `undo_job` | **쓰기** | 2 | 휴지통으로 옮긴 job을 원래 폴더로 되돌리기 |
+| 9 | `update_messages` | **쓰기** | 2 | 몇 통(최대 50)을 id로 직접 옮기기/휴지통/복원(restore)/보관/읽음/별표 처리. 결과에 jobId |
+| 10 | `undo_job` | **쓰기** | 2 | apply_plan이나 update_messages의 job을 기록대로 되돌리기 (§7.5) |
 | 11 | `send_message` | **쓰기** | 5 | 메일 발송 (미리 보기 + 확인, 별도 설계) |
 
 ### 8.3 주요 schema
@@ -528,6 +549,42 @@ output: { ok: number, failed: [{ id, error }], moved?: [{ id, newId }] }
   - 로컬 PC를 Cloudflare Tunnel로 HTTPS 공개해 모바일에서 검증
 - 지금 코드에서 미리 지킬 것: adapter가 "누가 호출했는지"를 core에 `via`/`actor`로 넘기게 해 두면, 인증을 붙일 때 core를 고칠 필요가 없습니다.
 
+### 12.1 원격 쓰기 권한 (설계만, 2026-12-05)
+나중에 휴대폰 Claude 앱이나 모바일 웹에서 메일 쓰기·보내기, 옮기기, 읽음 표시 등을 할 수 있게 하되, 지금(원격 = 읽기 전용)에서 한 단계씩 열 수 있도록 권한을 나눕니다. **아직 구현하지 않았습니다.** 지금 원격 MCP는 읽기 tool 5개만 노출하고, 원격에서는 웹 UI(`/ui`, `/api`)를 열지 않습니다.
+
+**OAuth scope (3개)**
+
+| scope | 허용하는 일 | tool |
+|---|---|---|
+| `mail.read` | 계정·폴더·검색·본문·통계 보기, 대량 정리 **미리 보기**와 job 조회 | list_accounts, list_folders, search_messages, get_message, mailbox_stats, plan_bulk_action, get_job |
+| `mail.write` | 옮기기, 읽음/안 읽음, 별표, 휴지통, 복원, 보관, 폴더 만들기, 대량 적용, 되돌리기 | update_messages, create_folder, apply_plan, undo_job (+ `mail.read`) |
+| `mail.send` | 메일 보내기 (5단계) | send_message (+ `mail.read`) |
+
+- `mail.write`는 영구 삭제를 포함하지 않습니다 (Mailfold에는 영구 삭제 기능이 없음).
+- `plan_bulk_action`은 메일을 바꾸지 않으므로 `mail.read`에 둡니다. 실행(`apply_plan`)만 `mail.write`.
+
+**승인 화면(consent) 문구** — scope마다 한 줄씩 보여 주고, 요청한 scope만 체크합니다.
+- `mail.read`: "메일 계정, 폴더, 메일 제목·본문, 통계를 볼 수 있습니다. 메일을 바꾸지 않습니다."
+- `mail.write`: "메일을 옮기고, 읽음·별표 표시를 바꾸고, 휴지통으로 옮기거나 되돌리고, 폴더를 만들 수 있습니다. 영구 삭제는 할 수 없습니다."
+- `mail.send`: "내 메일 계정으로 메일을 보낼 수 있습니다. 보내기 전에 매번 미리 보기를 확인합니다."
+
+**원격 MCP**
+- 서버는 token의 scope를 보고 **그 scope에 해당하는 tool만** 등록합니다 (지금 `createMcpServer(..., { write })`의 확장: `{ scopes }`). 없는 tool은 목록에도 나오지 않으므로 모델이 부를 수 없습니다.
+- 호출 시점에도 scope를 다시 확인합니다 (token이 중간에 바뀌거나 범위가 줄어든 경우 대비). 부족하면 `403` + `insufficient_scope`.
+- audit의 `via`에 `"remote"`와 token id(client)를 남깁니다.
+- **발송**은 2단계로만: `send_message`는 먼저 미리 보기(받는 사람, 제목, 본문 앞부분, 첨부)와 `confirmToken`을 돌려주고, 사용자가 확인한 뒤 같은 내용으로 다시 불러야 실제로 보냅니다 (§13의 5단계).
+
+**원격 대량 적용 추가 확인**
+- 원격에서 `apply_plan`(대량)을 실행하려면 승인 화면과 별개로 **OTP를 다시 입력**받습니다. 예: plan 미리 보기 결과에 "적용하려면 OTP 필요"를 표시하고, `apply_plan(planId, fingerprint, otp)`에서 소유자 TOTP(30초)를 확인합니다. 로컬에서는 기존처럼 OTP 없이.
+- 단건 `update_messages`(최대 50통)는 `mail.write`만으로 허용하되, 결과의 jobId로 언제든 되돌릴 수 있습니다.
+
+**원격 웹 UI**
+- 원격에서 웹 UI를 열려면 **OAuth 로그인 세션 뒤에만** 둡니다: 같은 authorization server로 로그인(비밀번호 + OTP)한 HttpOnly·Secure·SameSite=Strict cookie 세션이 있어야 `/ui`, `/api`를 엽니다. 세션에도 scope를 붙여 `/api`의 쓰기 endpoint를 같은 규칙으로 막습니다.
+- 지금처럼 POST에는 같은 Origin + `x-mailfold: 1` header를 계속 요구합니다 (CSRF 방어).
+- 원격 웹 UI의 대량 적용도 OTP 재입력.
+
+**구현 순서 제안**: (1) scope별 tool 등록과 호출 시 확인 → (2) consent 화면 scope 선택 → (3) apply_plan OTP → (4) 원격 웹 UI 세션 → (5) 5단계 발송.
+
 ---
 
 ## 13. 단계별 구현 계획 (개정안)
@@ -537,10 +594,10 @@ output: { ok: number, failed: [{ id, error }], moved?: [{ id, newId }] }
 | 단계 | 내용 | 끝났다는 기준 |
 |---|---|---|
 | **1. 읽기 core + 로컬 MCP + 측정** | core 타입·ports, connection pool, scope, Filter·search compiler, `list_accounts`/`list_folders`/`search_messages`/`get_message`/`mailbox_stats`, stdio + localhost HTTP adapter, `npm run bench` | 단위·통합·계약 테스트 통과, Claude Code에서 5개 계정 stats 조회, bench 결과 공유 |
-| **2. 대량 정리** | Policy, plan/apply/job, audit log, `update_messages`, `undo_job`, Gmail 보관 방식 실측 확정, 네이버 휴지통 상한 확인(§6.3.2) | §10.2 안전 테스트 전부 통과, 실제 계정에서 테스트 메일로 trash→undo 확인, 첫 실제 정리 1건 |
+| **2. 대량 정리** | Policy, plan/apply/job, audit log, `update_messages`, `undo_job`, Gmail 보관 방식 실측 확정, 네이버 휴지통 상한 확인(§6.3, 결론: IMAP 표시 제한) | §10.2 안전 테스트 전부 통과, 실제 계정에서 테스트 메일로 trash→undo 확인, 첫 실제 정리 1건 |
 | **3. 원격 MCP (모바일)** | Streamable HTTP + OAuth, consent 화면, Cloudflare Tunnel | claude.ai 모바일 앱에서 stats → plan → apply 성공 |
 | 4. 저장소 | SQLite: 계정 암호화(AES-256-GCM), plan/job/audit (header cache는 1단계에서 먼저 도입) | 재시작해도 job·audit 유지 |
-| 5. 발송 | `send_message` (미리 보기 + 확인), 보낸편지함 저장 확인 | |
+| 5. 발송 | `send_message` (미리 보기 + 확인), 보낸편지함 저장 확인. 원격 권한은 §12.1의 `mail.send` | |
 | 6. 웹 UI | 같은 core 위 web adapter | |
 | 7. 배포 | Docker, 미니PC/VPS 등 | |
 
@@ -555,7 +612,7 @@ output: { ok: number, failed: [{ id, error }], moved?: [{ id, newId }] }
 | Q1 | 원격 MCP(3단계)를 발송(기존 3단계)보다 먼저 할까요? | **확정 (2026-12-04): 먼저 합니다** |
 | Q2 | 1~2단계 기간 동안 plan/job/audit을 메모리+JSONL 파일로 둘까요, 처음부터 SQLite로 할까요? | 메모리+JSONL. 구조는 port로 감싸 4단계에 교체 |
 | Q3 | Gmail 보관 방식 | 2단계 첫 작업으로 실제 계정 테스트 메일 1통에 3가지 방식을 시험해 확정 |
-| Q4 | 네이버 휴지통 5,000통 상한 여부 | 사용자도 모름 (2026-12-04). §6.3.1 gate로 막아 두고 §6.3.2 절차로 확인 |
+| Q4 | 네이버 휴지통 5,000통 상한 여부 | **결론 (2026-12-04)**: 웹 약 8,000통 vs IMAP 5,000통 → 저장 상한이 아니라 IMAP 폴더당 표시 제한. §6.3.3 규칙으로 대응 |
 | Q5 | 기본 보호 대상 (별표, Gmail 중요, 최근 7일) | 이대로 시작하고 써 보면서 조정 |
 | Q6 | 원격 로그인 방식 (비밀번호만 / 비밀번호+OTP) | 비밀번호+OTP (모바일에서도 입력 가능, 공개 URL 노출 대비) |
 | Q7 | plan 1개 최대 5,000통, apply 대기 20초 | bench 후 조정 |
