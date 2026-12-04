@@ -14,6 +14,57 @@ Mailfold는 manifold와 mail을 합친 이름으로, 여러 메일 계정(Gmail 
   - Gmail: 2단계 인증을 켠 뒤 Google 계정 > 보안 > 앱 비밀번호
   - 네이버: 메일 환경설정에서 IMAP/SMTP 사용을 켜고, 2단계 인증 사용 시 애플리케이션 비밀번호 발급
 
+## 이용 방법
+
+Mailfold는 같은 core를 두 가지 환경에서 씁니다. 지금 기본은 환경 1입니다.
+
+### 환경 1. 로컬 PC에서만 작업 (기본)
+
+- Mailfold를 이 PC에서 실행하고, 같은 PC의 Claude(Claude Code, Claude Desktop)가 연결합니다.
+- 연결 방식: stdio(`npm run mcp:stdio`, Claude 앱이 직접 실행) 또는 로컬 HTTP(`npm run mcp:http`, `http://127.0.0.1:8787/mcp`, 인증 없음, 이 PC에서만 접속 가능)
+- 인터넷에 열지 않으므로 로그인 설정이 필요 없습니다.
+- 한계: 이 PC가 꺼져 있거나 Mailfold가 실행 중이 아니면 쓸 수 없습니다. 휴대폰이나 다른 PC에서는 접속할 수 없습니다.
+- 설정 방법은 아래 [1단계: 로컬 MCP server](#1단계-로컬-mcp-server-읽기-전용)를 보세요.
+
+### 환경 2. 서버에서 실행해 외부에서도 접속 (휴대폰 Claude 앱, 다른 PC, 다른 LLM)
+
+- Mailfold를 server(이 PC나 미니PC·VPS)에서 원격 모드로 실행하고, HTTPS 주소를 claude.ai 커스텀 커넥터로 등록합니다. 로그인(OAuth, 소유자 비밀번호 + OTP)이 필수입니다.
+- 주소를 만드는 방법:
+  - **도메인 없음**: Cloudflare 무료 quick tunnel(`cloudflared tunnel --url ...`). server와 tunnel이 계속 켜져 있는 동안은 같은 주소로 쓸 수 있습니다. 단 server(또는 tunnel)가 꺼졌다 켜지면 주소가 바뀌어, 커넥터 주소를 바꾸고 다시 로그인해야 합니다.
+  - **도메인 있음**: Cloudflare named tunnel(Cloudflare에 연결한 내 도메인 필요) 등으로 고정 주소를 쓰면, server가 재부팅돼도 커넥터를 다시 등록할 필요가 없습니다. 도메인 없이 무료 고정 주소가 필요하면 Tailscale Funnel(`이름.ts.net`)도 대안입니다.
+- 주소가 같으면 server를 재시작해도 로그인은 유지됩니다 (token은 `data/mailfold-auth.sqlite`, 30일 동안 자동 갱신).
+- 확인 기록: 2026-12-04 quick tunnel로 휴대폰 Claude 앱에서 커넥터 연결과 메일 읽기 성공.
+
+### 환경 2 설정 방법
+
+
+휴대폰 앱의 커스텀 커넥터는 Anthropic 서버가 인터넷으로 MCP server에 접속합니다. 그래서 HTTPS 주소와 로그인(OAuth)이 필요합니다.
+이 PC가 켜져 있고 server와 tunnel이 돌고 있어야 합니다.
+
+1. 소유자 로그인 만들기 (본인이 터미널에서 직접, 한 번만)
+   ```bash
+   npm run auth:setup        # 비밀번호 + OTP. 설정 키를 iOS 암호 앱이나 인증 앱에 등록
+   npm run auth:setup -- --no-otp       # 비밀번호만
+   npm run auth:setup -- --revoke-all   # 발급한 token 모두 무효화
+   ```
+   `data/owner-auth.json`(권한 600)에 저장합니다. 비밀번호는 scrypt hash로만 저장합니다.
+2. tunnel 열기 (Cloudflare 무료 quick tunnel, 실행할 때마다 주소가 바뀜. 설치: `brew install cloudflared`)
+   ```bash
+   cloudflared tunnel --url http://127.0.0.1:8787    # 출력된 https://xxx.trycloudflare.com 확인
+   ```
+3. 원격 모드로 server 실행
+   ```bash
+   MAILFOLD_PUBLIC_URL=https://xxx.trycloudflare.com npm run mcp:http
+   ```
+4. claude.ai → 설정 → 커넥터 → 커스텀 커넥터 추가 → `https://xxx.trycloudflare.com/mcp`.
+   연결하면 Mailfold 승인 화면이 열리고, 비밀번호와 OTP를 넣으면 끝입니다. 휴대폰 앱에도 같은 커넥터가 보입니다.
+   tunnel 주소가 바뀌면 기존 커넥터를 지우고 새 주소로 다시 추가한 뒤 다시 로그인합니다.
+
+iOS 암호 앱에 OTP를 등록할 때는 "설정 키"만 넣으면 됩니다 (기본값이 Mailfold와 같은 TOTP·6자리·30초).
+
+보안 동작: 모든 `/mcp` 요청에 access token(1시간) 필요, refresh token(30일)은 쓸 때마다 교체, token은 hash로만 저장,
+redirect는 claude.ai·claude.com 콜백과 localhost만 허용, 로그인 5번 실패하면 15분 잠금, 같은 OTP 재사용 거부. 권한은 지금 읽기(`mail.read`)만 있습니다.
+
 ## 0단계: 연결 점검 (probe)
 
 ```bash
@@ -77,7 +128,7 @@ claude mcp add mailfold -- npx tsx /Users/<you>/Documents/Dev/Mailfold/src/adapt
 npm run mcp:http        # http://127.0.0.1:8787/mcp  (이 PC에서만 접속 가능, 인증 없음)
 ```
 
-모바일(claude.ai 커넥터)에서 쓰려면 3단계(OAuth + HTTPS 터널)가 필요합니다.
+모바일(claude.ai 커넥터)에서 쓰려면 [환경 2 설정 방법](#환경-2-설정-방법)처럼 OAuth 로그인과 HTTPS tunnel이 필요합니다.
 
 ### header cache
 
@@ -101,32 +152,6 @@ BENCH_SAMPLE=2000 npm run bench
 
 계정별 접속 시간, 폴더별 메일 수와 검색 시간, header 처리량(배치 100/250/500), 전체 통계 1회 시간, 최대 메모리를
 `bench-report.json`(git 제외)에 남깁니다. 메일 내용과 비밀번호는 들어 있지 않습니다.
-
-## 원격 MCP (휴대폰 Claude 앱, claude.ai)
-
-휴대폰 앱의 커스텀 커넥터는 Anthropic 서버가 인터넷으로 MCP server에 접속합니다. 그래서 HTTPS 주소와 로그인(OAuth)이 필요합니다.
-이 PC가 켜져 있고 server와 tunnel이 돌고 있어야 합니다.
-
-1. 소유자 로그인 만들기 (본인이 터미널에서 직접, 한 번만)
-   ```bash
-   npm run auth:setup        # 비밀번호 + OTP. 설정 키를 iOS 암호 앱이나 인증 앱에 등록
-   npm run auth:setup -- --no-otp       # 비밀번호만
-   npm run auth:setup -- --revoke-all   # 발급한 token 모두 무효화
-   ```
-   `data/owner-auth.json`(권한 600)에 저장합니다. 비밀번호는 scrypt hash로만 저장합니다.
-2. tunnel 열기 (테스트용 quick tunnel, 실행할 때마다 주소가 바뀜)
-   ```bash
-   cloudflared tunnel --url http://127.0.0.1:8787    # 출력된 https://xxx.trycloudflare.com 확인
-   ```
-3. 원격 모드로 server 실행
-   ```bash
-   MAILFOLD_PUBLIC_URL=https://xxx.trycloudflare.com npm run mcp:http
-   ```
-4. claude.ai → 설정 → 커넥터 → 커스텀 커넥터 추가 → `https://xxx.trycloudflare.com/mcp`.
-   연결하면 Mailfold 승인 화면이 열리고, 비밀번호와 OTP를 넣으면 끝입니다. 휴대폰 앱에도 같은 커넥터가 보입니다.
-
-보안 동작: 모든 `/mcp` 요청에 access token(1시간) 필요, refresh token(30일)은 쓸 때마다 교체, token은 hash로만 저장,
-redirect는 claude.ai·claude.com 콜백과 localhost만 허용, 로그인 5번 실패하면 15분 잠금, 같은 OTP 재사용 거부. 권한은 지금 읽기(`mail.read`)만 있습니다.
 
 ## 테스트
 
