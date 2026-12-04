@@ -3,7 +3,7 @@
  * 검색 의미는 IMAP SEARCH와 같게 흉내 냅니다 (부분 문자열, 날짜만 비교 등).
  */
 import { encodeMessageRef } from "../../src/core/message-ref.js";
-import { notFoundError, uidValidityChangedError, unsupportedError } from "../../src/core/errors.js";
+import { MailfoldError, notFoundError, uidValidityChangedError, validationError } from "../../src/core/errors.js";
 import type { Filter } from "../../src/core/filter.js";
 import type { CreateFolderResult, DetailOptions, FlagChange, FlagResult, MailProvider, MoveResult } from "../../src/core/ports.js";
 import type { AccountInfo, FolderSearchResult, FolderWithCounts, MessageDetail, MessageSummary } from "../../src/core/types.js";
@@ -83,21 +83,71 @@ export class MemoryProvider implements MailProvider {
     };
   }
 
-  // 쓰기: 2단계에서 메모리 구현을 채웁니다.
-  async move(_folder: string, _uidValidity: string, _uids: number[], _destination: string): Promise<MoveResult> {
-    throw unsupportedError("MemoryProvider: move 미구현");
+  // 쓰기: IMAP 구현과 같은 규칙(UIDVALIDITY 확인, 멱등, 휴지통 규칙)을 메모리에서 흉내 냅니다.
+  async move(folder: string, uidValidity: string, uids: number[], destination: string): Promise<MoveResult> {
+    this.calls.push(`move:${folder}->${destination}:${uids.length}`);
+    if (this.failWith) throw this.failWith;
+    if (destination === folder) throw validationError("같은 폴더로는 옮길 수 없습니다.");
+    const dest = this.folders[destination];
+    if (!dest) throw notFoundError(`"${destination}" 폴더가 없습니다.`);
+    if (dest.role === "trash") throw validationError("휴지통으로 옮길 때는 trash 작업을 써 주세요.");
+    return this.moveUids(folder, uidValidity, uids, destination);
   }
 
-  async setFlags(_folder: string, _uidValidity: string, _uids: number[], _change: FlagChange): Promise<FlagResult> {
-    throw unsupportedError("MemoryProvider: setFlags 미구현");
+  async trash(folder: string, uidValidity: string, uids: number[]): Promise<MoveResult> {
+    this.calls.push(`trash:${folder}:${uids.length}`);
+    if (this.failWith) throw this.failWith;
+    const trash = Object.entries(this.folders).find(([, f]) => f.role === "trash")?.[0];
+    if (!trash) throw new MailfoldError("TRASH_NOT_FOUND", `[${this.account.id}] 휴지통 폴더를 확정할 수 없어 삭제하지 않았습니다.`);
+    if (trash === folder) throw validationError("이미 휴지통에 있는 메일입니다.");
+    return this.moveUids(folder, uidValidity, uids, trash);
   }
 
-  async trash(_folder: string, _uidValidity: string, _uids: number[]): Promise<MoveResult> {
-    throw unsupportedError("MemoryProvider: trash 미구현");
+  async setFlags(folder: string, uidValidity: string, uids: number[], change: FlagChange): Promise<FlagResult> {
+    this.calls.push(`flags:${folder}:${uids.length}`);
+    if (this.failWith) throw this.failWith;
+    if (change.seen === undefined && change.flagged === undefined) throw validationError("바꿀 표시를 지정해 주세요.");
+    const f = this.writable(folder, uidValidity);
+    const set = new Set(uids);
+    const updated: number[] = [];
+    for (const m of f.messages) {
+      if (!set.has(m.uid)) continue;
+      if (change.seen !== undefined) m.unread = !change.seen;
+      if (change.flagged !== undefined) m.flagged = change.flagged;
+      updated.push(m.uid);
+    }
+    return { updated: updated.sort((a, b) => a - b) };
   }
 
-  async createFolder(_path: string): Promise<CreateFolderResult> {
-    throw unsupportedError("MemoryProvider: createFolder 미구현");
+  async createFolder(path: string): Promise<CreateFolderResult> {
+    this.calls.push(`create:${path}`);
+    if (this.folders[path]) return { path, created: false };
+    this.folders[path] = { messages: [] };
+    return { path, created: true };
+  }
+
+  private moveUids(folder: string, uidValidity: string, uids: number[], destination: string): MoveResult {
+    const src = this.writable(folder, uidValidity);
+    const dest = this.folders[destination]!;
+    const set = new Set(uids);
+    let next = Math.max(0, ...dest.messages.map((m) => m.uid)) + 1;
+    const result: MoveResult = { moved: [], destination, destinationUidValidity: dest.uidValidity ?? "1", uidMap: [] };
+    src.messages = src.messages.filter((m) => {
+      if (!set.has(m.uid)) return true;
+      const to = next++;
+      dest.messages.push({ ...m, uid: to });
+      result.moved.push(m.uid);
+      result.uidMap.push({ from: m.uid, to });
+      return false;
+    });
+    result.moved.sort((a, b) => a - b);
+    return result;
+  }
+
+  private writable(folder: string, uidValidity: string) {
+    const f = this.folder(folder);
+    if ((f.uidValidity ?? "1") !== uidValidity) throw uidValidityChangedError(this.account.id, folder);
+    return f;
   }
 
   async close() {}

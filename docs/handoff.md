@@ -15,14 +15,21 @@
 4. 테스트가 끝나면 웹 UI.
 5. 사용량 제한 때문에 작게 나눠 자주 commit하고 이 파일을 계속 갱신.
 
+## 테스트용 메일 (사용자 지정, 2026-12-04 22:08 KST)
+- naver1: aliexpress 광고 메일들
+- gmail2(사용자 정정, gmail1일 수도 있음 → 테스트 전 읽기로 어느 계정인지 확인): 이창현(클래스룸) 관련 메일들
+실제 계정 쓰기 테스트(G)는 이 메일로만 합니다.
+
 ## 2단계 구현 순서 (설계: docs/architecture.md §4.4 Plan, §4.5 Job/Audit, §6 Provider 전략, §7 안전 장치, §8.2 tool 목록, §10.2 테스트)
 각 단계를 끝낼 때마다 commit하고 이 목록의 체크를 갱신합니다.
 
 - [x] A. MailProvider port에 쓰기 메서드 추가 (core/ports.ts): move, setFlags(seen/flagged 추가·제거), trash, createFolder.
       규칙: 휴지통은 서버 special-use(\Trash) 또는 MAILFOLD_ACCOUNT_<ID>_TRASH_FOLDER만. 못 찾으면 거부. EXPUNGE 절대 금지(architecture.test가 검사).
       Gmail: 이동 = label 추가/제거(X-GM-LABELS) 또는 MOVE, 보관 = INBOX label 제거. 네이버 "보관" = 읽음 처리만, 폴더 이동 없음.
-- [ ] B. ImapProvider 구현 + fake IMAP 통합 테스트 (UIDPLUS COPYUID로 이동 후 새 UID를 기록해 undo에 사용).
+- [x] B. ImapProvider 구현 + fake IMAP 통합 테스트 (UIDPLUS COPYUID로 이동 후 새 UID를 기록해 undo에 사용).
       쓰기는 EXAMINE이 아닌 SELECT 잠금으로. 연결 풀은 계정당 1개 그대로.
+      완료 메모: MOVE 미지원 서버는 이동 거부(원본 삭제 방식 안 씀). 이미 없는 UID는 결과에서 빠짐. move로 휴지통 지정은 거부(trash 사용).
+      쓰기 후 header cache: 옮긴 행 삭제, 표시 바꾼 행 flag 갱신. 통합 테스트 test/integration/imap-write.test.ts (12개).
 - [ ] C. 단건 tool: update_messages (MessageRef ≤ 50개; move/mark/trash), create_folder. 네이버 휴지통은 trashCapVerified=false 동안 대량 금지(§6.3.1).
 - [ ] D. PlanStore(메모리 + JSONL 또는 기존 SQLite) + plan_bulk_action (필터 → UID 스냅샷 + fingerprint, TTL 30분, 최대 5000, 보호 규칙: 별표, Gmail 중요, 최근 7일) + 미리 보기 요약.
 - [ ] E. apply_plan (500 UID 배치, 20초 넘으면 jobId 반환) + get_job + AuditLog (COPYUID 매핑 저장).

@@ -1,19 +1,21 @@
 /**
  * MailProvider의 IMAP 구현 (Gmail과 일반 IMAP 공통).
  *
- * 1단계는 읽기 전용입니다. 모든 폴더는 readOnly(EXAMINE)로 열고, 본문은 BODY.PEEK로 가져오므로
- * 읽음 표시(\Seen)가 바뀌지 않습니다.
+ * 읽기는 폴더를 readOnly(EXAMINE)로 열고, 본문은 BODY.PEEK로 가져오므로 읽음 표시(\Seen)가 바뀌지 않습니다.
+ * 쓰기(move, setFlags, trash, createFolder)는 SELECT로 열고 UID MOVE / UID STORE / CREATE만 씁니다.
+ * 영구 삭제 명령은 보내지 않습니다. MOVE를 지원하지 않는 서버에서는 이동을 거부합니다
+ * (COPY 뒤 원본을 지우는 방식은 영구 삭제 명령이 필요하므로 쓰지 않음).
  */
 import type { FetchMessageObject, ImapFlow, MessageAddressObject } from "imapflow";
 import { simpleParser, type AddressObject } from "mailparser";
 import type { AccountConfig } from "../config/accounts.js";
-import { notFoundError, uidValidityChangedError, unsupportedError } from "../core/errors.js";
+import { MailfoldError, notFoundError, uidValidityChangedError, unsupportedError, validationError } from "../core/errors.js";
 import type { Filter } from "../core/filter.js";
 import { encodeMessageRef } from "../core/message-ref.js";
 import type { CachedRow, CreateFolderResult, DetailOptions, FlagChange, FlagResult, MailProvider, MoveResult, SummaryCache, SummaryOptions, WarmResult } from "../core/ports.js";
 import type { AccountInfo, Address, FolderSearchResult, FolderWithCounts, MessageDetail, MessageSummary } from "../core/types.js";
 import type { ConnectionPool } from "../infra/connection-pool.js";
-import { classifyFolders } from "./folders.js";
+import { classifyFolders, resolveTrash, TrashNotFoundError } from "./folders.js";
 import { compileSearch } from "./search-compiler.js";
 import { chunk, toSequenceSet } from "./uid-batches.js";
 
@@ -225,33 +227,131 @@ export class ImapProvider implements MailProvider {
     });
   }
 
-  // ---- 쓰기: 2단계 B에서 구현합니다. 그 전까지는 아무것도 바꾸지 않고 거부합니다. ----
-  async move(_folder: string, _uidValidity: string, _uids: number[], _destination: string): Promise<MoveResult> {
-    throw notYet("폴더 이동");
+  // ---- 쓰기 (docs/architecture.md §6, §7) ----
+
+  async move(folder: string, uidValidity: string, uids: number[], destination: string): Promise<MoveResult> {
+    if (destination === folder) throw validationError(`[${this.config.id}] 같은 폴더("${folder}")로는 옮길 수 없습니다.`);
+    const folders = await this.listFolders();
+    const dest = folders.find((f) => f.path === destination);
+    if (!dest || !dest.selectable) throw notFoundError(`[${this.config.id}] "${destination}" 폴더가 없습니다.`, "create_folder로 먼저 만들거나 list_folders로 경로를 확인해 주세요.");
+    if (dest.role === "trash") throw validationError("휴지통으로 옮길 때는 trash 작업을 써 주세요 (휴지통 안전 규칙 적용).");
+    return this.moveUids(folder, uidValidity, uids, destination);
   }
 
-  async setFlags(_folder: string, _uidValidity: string, _uids: number[], _change: FlagChange): Promise<FlagResult> {
-    throw notYet("읽음·별표 표시");
+  async trash(folder: string, uidValidity: string, uids: number[]): Promise<MoveResult> {
+    const folders = await this.listFolders();
+    let trashPath: string;
+    try {
+      trashPath = resolveTrash(this.config.id, folders, this.config.trashFolder).path;
+    } catch (e) {
+      if (e instanceof TrashNotFoundError) throw new MailfoldError("TRASH_NOT_FOUND", e.message, { account: this.config.id });
+      throw e;
+    }
+    if (trashPath === folder) throw validationError(`[${this.config.id}] 이미 휴지통에 있는 메일입니다. 휴지통에서 지우는 것은 영구 삭제라 하지 않습니다.`);
+    return this.moveUids(folder, uidValidity, uids, trashPath);
   }
 
-  async trash(_folder: string, _uidValidity: string, _uids: number[]): Promise<MoveResult> {
-    throw notYet("휴지통 이동");
+  async setFlags(folder: string, uidValidity: string, uids: number[], change: FlagChange): Promise<FlagResult> {
+    const add: string[] = [];
+    const remove: string[] = [];
+    for (const [key, flag] of [["seen", "\\Seen"], ["flagged", "\\Flagged"]] as const) {
+      if (change[key] === true) add.push(flag);
+      if (change[key] === false) remove.push(flag);
+    }
+    if (add.length === 0 && remove.length === 0) throw validationError("바꿀 표시(seen, flagged)를 하나 이상 지정해 주세요.");
+    return this.withWritableFolder(folder, uidValidity, async (c) => {
+      const existing = await this.existingUids(c, uids);
+      if (existing.length === 0) return { updated: [] };
+      for (const part of chunk(existing, 500)) {
+        const seq = toSequenceSet(part);
+        if (add.length) await c.messageFlagsAdd(seq, add, { uid: true });
+        if (remove.length) await c.messageFlagsRemove(seq, remove, { uid: true });
+      }
+      await this.refreshCachedFlags(c, folder, existing);
+      return { updated: existing };
+    });
   }
 
-  async createFolder(_path: string): Promise<CreateFolderResult> {
-    throw notYet("폴더 만들기");
+  async createFolder(path: string): Promise<CreateFolderResult> {
+    const name = path.trim();
+    if (!name) throw validationError("폴더 이름이 비어 있습니다.");
+    const folders = await this.listFolders();
+    if (folders.some((f) => f.path === name)) return { path: name, created: false };
+    const r = await this.pool.run(this.config, (c) => c.mailboxCreate(name));
+    this.folderCache = undefined;
+    return { path: r.path ?? name, created: r.created !== false };
+  }
+
+  /** UID MOVE (서버가 MOVE를 지원할 때만). COPYUID가 오면 새 UID를 기록합니다. */
+  private moveUids(folder: string, uidValidity: string, uids: number[], destination: string): Promise<MoveResult> {
+    return this.withWritableFolder(folder, uidValidity, async (c) => {
+      if (!c.capabilities.has("MOVE")) {
+        throw unsupportedError(`[${this.config.id}] 이 메일 서버는 MOVE를 지원하지 않아 옮기지 않았습니다.`, "안전을 위해 원본을 지우는 방식의 이동은 쓰지 않습니다.");
+      }
+      const existing = await this.existingUids(c, uids);
+      const result: MoveResult = { moved: [], destination, uidMap: [] };
+      for (const part of chunk(existing, 500)) {
+        const r = await c.messageMove(toSequenceSet(part), destination, { uid: true });
+        if (!r) throw new MailfoldError("INTERNAL", `[${this.config.id}] "${destination}"로 옮기지 못했습니다.`, { account: this.config.id });
+        result.moved.push(...part);
+        if (r.uidValidity !== undefined) result.destinationUidValidity = String(r.uidValidity);
+        for (const [from, to] of r.uidMap ?? []) result.uidMap.push({ from, to });
+      }
+      if (this.cache && result.moved.length) {
+        this.cache.remove(this.config.id, folder, result.moved);
+        this.counters.removed += result.moved.length;
+      }
+      return result;
+    });
+  }
+
+  /** 지금 폴더에 실제로 있는 UID만 (이미 사라진 것은 빼서 멱등하게) */
+  private async existingUids(c: ImapFlow, uids: number[]): Promise<number[]> {
+    const wanted = [...new Set(uids.filter((u) => Number.isSafeInteger(u) && u > 0))];
+    if (wanted.length === 0) return [];
+    const out: number[] = [];
+    for (const part of chunk(wanted, 500)) {
+      const found = await c.search({ uid: toSequenceSet(part) }, { uid: true });
+      if (Array.isArray(found)) out.push(...found);
+    }
+    return [...new Set(out)].sort((a, b) => a - b);
+  }
+
+  /** 표시를 바꾼 뒤 header cache의 flag도 서버 값으로 맞춥니다. */
+  private async refreshCachedFlags(c: ImapFlow, folder: string, uids: number[]) {
+    if (!this.cache || uids.length === 0) return;
+    const gmail = this.config.strategy === "gmail";
+    const updates: Array<{ uid: number; flags: string[]; labels?: string[] }> = [];
+    for (const part of chunk(uids, 500)) {
+      for await (const m of c.fetch(toSequenceSet(part), { uid: true, flags: true, ...(gmail ? { labels: true } : {}) }, { uid: true })) {
+        updates.push({ uid: m.uid, flags: [...(m.flags ?? [])], ...(m.labels ? { labels: [...m.labels] } : {}) });
+      }
+    }
+    this.cache.updateFlags(this.config.id, folder, updates);
   }
 
   async close(): Promise<void> {
     // 연결은 pool이 관리합니다.
   }
 
-  /** 폴더를 읽기 전용(EXAMINE)으로 열고 fn을 실행합니다. */
-  private withFolder<T>(folder: string, fn: (c: ImapFlow, uidValidity: string) => Promise<T>): Promise<T> {
+  /** 폴더를 쓰기(SELECT)로 열고, UIDVALIDITY가 다르면 아무것도 하지 않고 거부합니다. */
+  private withWritableFolder<T>(folder: string, uidValidity: string, fn: (c: ImapFlow) => Promise<T>): Promise<T> {
+    return this.withFolder(
+      folder,
+      async (c, current) => {
+        if (current !== uidValidity) throw uidValidityChangedError(this.config.id, folder);
+        return fn(c);
+      },
+      false,
+    );
+  }
+
+  /** 폴더를 열고(기본 읽기 전용 EXAMINE) fn을 실행합니다. */
+  private withFolder<T>(folder: string, fn: (c: ImapFlow, uidValidity: string) => Promise<T>, readOnly = true): Promise<T> {
     return this.pool.run(this.config, async (c) => {
       let lock;
       try {
-        lock = await c.getMailboxLock(folder, { readOnly: true });
+        lock = await c.getMailboxLock(folder, { readOnly });
       } catch (e) {
         const err = e as { responseText?: string; code?: string };
         if (err.code === "NotFound" || /nonexistent|not exist|no such/i.test(err.responseText ?? "")) {
@@ -285,8 +385,6 @@ export class ImapProvider implements MailProvider {
     };
   }
 }
-
-const notYet = (what: string) => unsupportedError(`${what}는 아직 지원하지 않습니다 (2단계 구현 중).`);
 
 /** IMAP 응답 → cache 행 */
 function toRow(m: FetchMessageObject): CachedRow {
