@@ -79,6 +79,18 @@ npm run mcp:http        # http://127.0.0.1:8787/mcp  (이 PC에서만 접속 가
 
 모바일(claude.ai 커넥터)에서 쓰려면 3단계(OAuth + HTTPS 터널)가 필요합니다.
 
+### header cache
+
+네이버는 보낸 사람·제목 같은 header를 받는 속도가 느려서(초당 약 20통), 한 번 받은 header를 `data/mailfold-cache.sqlite`에 저장합니다.
+본문은 저장하지 않고, 이후에는 새 메일과 읽음 표시 변화만 반영합니다. MCP server가 시작되면 background로 채웁니다.
+
+```bash
+npm run cache:warm             # cache 채우기 + 걸린 시간 측정 (두 번째 실행은 빨라야 정상)
+MAILFOLD_CACHE=off npm run mcp:stdio   # cache 끄기
+```
+
+파일을 지워도 다음 실행 때 다시 채워집니다.
+
 ### 성능 측정 (읽기 전용)
 
 ```bash
@@ -120,11 +132,12 @@ src/providers/                IMAP 구현
   folders.ts                    폴더 역할 분류, 휴지통 확정 규칙
   imap-client.ts, imap-errors.ts, uid-batches.ts
 src/infra/connection-pool.ts  계정별 연결 1개 재사용, 순서 보장, 재접속
+src/infra/sqlite-cache.ts     header cache (node:sqlite)
 src/adapters/mcp/             MCP tool 정의, 결과 크기 제한
 src/adapters/stdio, http/     실행 진입점
 src/app.ts                    조립 (설정 → 연결 풀 → provider → MailService)
 src/probe/                    0단계 연결 점검
-scripts/                      probe, bench, migrate-env
+scripts/                      probe, bench, bench-headers, cache-warm, migrate-env
 test/unit, test/integration   단위 / 가짜 IMAP 서버 통합 / MCP 계약 테스트
 ```
 

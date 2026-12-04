@@ -188,6 +188,30 @@ export class MailService {
     return { ...result, matched, scanned: items.length, truncated, tookMs: Date.now() - started, partial, notes };
   }
 
+  /**
+   * header cache를 미리 채웁니다 (계정끼리 병렬). server 시작 시 background로 부르면
+   * 첫 통계 요청이 claude.ai 제한 시간(약 5분)에 걸리지 않습니다.
+   */
+  async warmCache(accounts?: string[]): Promise<{
+    accounts: Array<{ account: string; added: number; updated: number; removed: number; tookMs: number }>;
+    partial: PartialFailure[];
+  }> {
+    const providers = this.resolveProviders(accounts).filter((p) => typeof p.warm === "function");
+    const { ok, partial } = await settle(providers, async (p) => {
+      const t = Date.now();
+      const folders = resolveScope(p.account.strategy, await p.listFolders({ withCounts: false }), "default");
+      const sum = { added: 0, updated: 0, removed: 0 };
+      for (const f of folders) {
+        const r = await p.warm!(f);
+        sum.added += r.added;
+        sum.updated += r.updated;
+        sum.removed += r.removed;
+      }
+      return { ...sum, tookMs: Date.now() - t };
+    });
+    return { accounts: ok.map(([p, r]) => ({ account: p.account.id, ...r })), partial };
+  }
+
   async close(): Promise<void> {
     await Promise.allSettled([...this.providers.values()].map((p) => p.close()));
   }

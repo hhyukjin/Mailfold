@@ -14,6 +14,16 @@ async function main() {
   server.listen(port, "127.0.0.1", () => {
     console.log(`[mailfold] MCP server: http://127.0.0.1:${port}/mcp (이 PC에서만 접속 가능, 계정 ${app.service.listAccounts().length}개)`);
   });
+  // header cache를 background로 채웁니다. tool 요청은 그동안에도 받습니다 (같은 계정 요청은 순서대로 처리).
+  void app.service
+    .warmCache()
+    .then((r) => {
+      const done = r.accounts.map((a) => `${a.account} +${a.added}`).join(", ");
+      const failed = r.partial.map((p) => `${p.account}: ${p.error}`).join("; ");
+      console.error(`[mailfold] cache 준비됨 (${done})${failed ? ` 실패: ${failed}` : ""}`);
+    })
+    .catch((e) => console.error(`[mailfold] cache 준비 실패: ${e instanceof Error ? e.message : e}`));
+
   const shutdown = async () => {
     server.close();
     await app.close();

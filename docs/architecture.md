@@ -496,10 +496,15 @@ output: { ok: number, failed: [{ id, error }], moved?: [{ id, newId }] }
 - 로컬 자원: Node 프로세스 메모리 **수십~150MB**, CPU는 대부분 네트워크 대기.
 - token: stats·plan 결과가 요약이라 메일 수와 무관하게 **수천 token 이내**.
 
-### 11.3 header cache
-1단계는 cache 없이 매번 server SEARCH + header fetch를 합니다 (이 규모에서는 충분할 것으로 예상). bench 결과가 느리면 4단계에서 SQLite cache를 붙입니다.
-- Gmail: CONDSTORE(MODSEQ)로 바뀐 것만 다시 받기
-- 네이버: CONDSTORE가 없으므로 `UID SEARCH ALL`로 UID 목록만 비교해 새 UID만 받기
+### 11.3 header cache (2026-12-04 측정 후 도입 결정)
+1단계 실측에서 네이버는 header(보낸 사람·제목)를 받는 속도가 초당 약 20통이었습니다. 필요한 header만 요청(`HEADER.FIELDS`)해도 같았고, flag·날짜·크기만 받으면 초당 3,600~5,800통이었습니다. 그래서 header를 로컬에 저장합니다.
+- 저장소: Node 내장 `node:sqlite`, 파일 `data/mailfold-cache.sqlite` (git 제외, `MAILFOLD_CACHE`로 경로 변경, `off`로 끄기)
+- 저장 내용: 폴더별 UIDVALIDITY, 메일별 날짜·보낸 사람·제목(200자)·크기·flag·Gmail label/메시지 ID. **본문은 저장하지 않습니다**
+- 예상 용량: 한 통 약 260~340B, 현재 6,128통 기준 약 2.4~3.2MB
+- 동기화(폴더 단위, 30초 유지): `UID SEARCH ALL` → 사라진 UID 삭제 → 남은 UID는 flag만 갱신 → 새 UID만 header 받기 (최신부터, 배치마다 저장해 중간에 끊겨도 이어감). UIDVALIDITY가 바뀌면 그 폴더를 비우고 다시 받음
+- 검색 조건 판단은 계속 메일 server의 SEARCH가 하고, cache는 결과의 header 요약을 채우는 데만 씁니다
+- MCP server가 시작되면 background로 cache를 채웁니다 (`warmCache`)
+- 첫 채우기는 약 3.5분(네이버 2계정이 대부분), 이후는 수 초가 목표 (`npm run cache:warm`으로 측정)
 
 ### 11.4 bench (1단계에 포함, 읽기 전용)
 `npm run bench`가 계정별로 다음을 재서 `bench-report.json`(git 제외)에 남깁니다.
@@ -534,7 +539,7 @@ output: { ok: number, failed: [{ id, error }], moved?: [{ id, newId }] }
 | **1. 읽기 core + 로컬 MCP + 측정** | core 타입·ports, connection pool, scope, Filter·search compiler, `list_accounts`/`list_folders`/`search_messages`/`get_message`/`mailbox_stats`, stdio + localhost HTTP adapter, `npm run bench` | 단위·통합·계약 테스트 통과, Claude Code에서 5개 계정 stats 조회, bench 결과 공유 |
 | **2. 대량 정리** | Policy, plan/apply/job, audit log, `update_messages`, `undo_job`, Gmail 보관 방식 실측 확정, 네이버 휴지통 상한 확인(§6.3.2) | §10.2 안전 테스트 전부 통과, 실제 계정에서 테스트 메일로 trash→undo 확인, 첫 실제 정리 1건 |
 | **3. 원격 MCP (모바일)** | Streamable HTTP + OAuth, consent 화면, Cloudflare Tunnel | claude.ai 모바일 앱에서 stats → plan → apply 성공 |
-| 4. 저장소 | SQLite: 계정 암호화(AES-256-GCM), plan/job/audit, (필요하면) header cache | 재시작해도 job·audit 유지 |
+| 4. 저장소 | SQLite: 계정 암호화(AES-256-GCM), plan/job/audit (header cache는 1단계에서 먼저 도입) | 재시작해도 job·audit 유지 |
 | 5. 발송 | `send_message` (미리 보기 + 확인), 보낸편지함 저장 확인 | |
 | 6. 웹 UI | 같은 core 위 web adapter | |
 | 7. 배포 | Docker, 미니PC/VPS 등 | |

@@ -26,6 +26,50 @@ export interface MailProvider {
   fetchSummaries(folder: string, uidValidity: string, uids: number[], opts?: SummaryOptions): Promise<MessageSummary[]>;
   /** 한 통의 본문. 읽음 표시는 바뀌지 않습니다. UIDVALIDITY가 다르면 오류입니다. */
   fetchDetail(folder: string, uidValidity: string, uid: number, opts: DetailOptions): Promise<MessageDetail>;
+  /** header cache를 미리 채웁니다 (선택 기능). */
+  warm?(folder: string): Promise<WarmResult>;
   /** 연결을 닫습니다. */
   close(): Promise<void>;
+}
+
+export interface WarmResult {
+  added: number;
+  updated: number;
+  removed: number;
+}
+
+/**
+ * header 요약 cache (2026-12-04 결정).
+ * 네이버는 header를 받는 속도가 초당 약 20통이라, 한 번 받은 header를 로컬에 저장하고
+ * 이후에는 새 메일의 header와 읽음 표시 변화만 반영합니다. 메일 본문은 저장하지 않습니다.
+ */
+export interface CachedRow {
+  uid: number;
+  date: string;
+  fromName?: string;
+  fromAddress: string;
+  subject: string;
+  size: number;
+  flags: string[];
+  labels?: string[];
+  gmailMessageId?: string;
+}
+
+export interface FolderCacheState {
+  uidValidity: string;
+  /** 마지막으로 전체 동기화를 끝낸 시각 (ms). 한 번도 끝내지 못했으면 undefined */
+  syncedAt?: number;
+}
+
+export interface SummaryCache {
+  folderState(account: string, folder: string): FolderCacheState | undefined;
+  /** UIDVALIDITY가 바뀌었거나 처음 보는 폴더: 기존 행을 모두 지우고 새로 시작합니다. */
+  resetFolder(account: string, folder: string, uidValidity: string): void;
+  markSynced(account: string, folder: string, at: number): void;
+  cachedUids(account: string, folder: string): number[];
+  upsert(account: string, folder: string, rows: CachedRow[]): void;
+  updateFlags(account: string, folder: string, updates: Array<{ uid: number; flags: string[]; labels?: string[] }>): void;
+  remove(account: string, folder: string, uids: number[]): void;
+  get(account: string, folder: string, uids: number[]): CachedRow[];
+  close(): void;
 }

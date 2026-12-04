@@ -17,7 +17,8 @@
     "typecheck": "tsc --noEmit",
     "mcp:stdio": "tsx src/adapters/stdio/main.ts",
     "mcp:http": "tsx src/adapters/http/main.ts",
-    "bench": "tsx scripts/bench.ts"
+    "bench": "tsx scripts/bench.ts",
+    "cache:warm": "tsx scripts/cache-warm.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

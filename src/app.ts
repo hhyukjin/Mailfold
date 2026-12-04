@@ -8,6 +8,7 @@ import type { ConfigSource } from "./config/source.js";
 import { FileConfigSource } from "./config/source.js";
 import { MailService, type MailServiceOptions } from "./core/mail-service.js";
 import { ConnectionPool, type ConnectionPoolOptions } from "./infra/connection-pool.js";
+import { SqliteSummaryCache } from "./infra/sqlite-cache.js";
 import { ImapProvider, type ImapProviderOptions } from "./providers/imap-provider.js";
 
 /**
@@ -19,11 +20,22 @@ export function defaultRoot(): string {
   return process.env.MAILFOLD_ROOT ?? resolve(dirname(fileURLToPath(import.meta.url)), "..");
 }
 
+export function defaultCachePath(): string | false {
+  const env = process.env.MAILFOLD_CACHE;
+  if (env === "off" || env === "0" || env === "false") return false;
+  return env || resolve(defaultRoot(), "data", "mailfold-cache.sqlite");
+}
+
 export interface AppOptions {
   source?: ConfigSource;
   pool?: ConnectionPoolOptions;
   provider?: ImapProviderOptions;
   service?: MailServiceOptions;
+  /**
+   * header cache 파일 경로. false면 cache를 쓰지 않습니다.
+   * 기본: MAILFOLD_CACHE 환경변수 → <root>/data/mailfold-cache.sqlite. MAILFOLD_CACHE=off면 끕니다.
+   */
+  cachePath?: string | false;
 }
 
 export interface App {
@@ -36,7 +48,9 @@ export async function createApp(opts: AppOptions = {}): Promise<App> {
   const source = opts.source ?? new FileConfigSource({ rootDir: defaultRoot() });
   const accounts = await source.loadAccounts();
   const pool = new ConnectionPool(opts.pool);
-  const providers = accounts.map((a) => new ImapProvider(a, pool, opts.provider));
+  const cachePath = opts.cachePath ?? defaultCachePath();
+  const cache = cachePath ? new SqliteSummaryCache(cachePath) : undefined;
+  const providers = accounts.map((a) => new ImapProvider(a, pool, { ...opts.provider, ...(cache ? { cache } : {}) }));
   const service = new MailService(providers, opts.service);
   return {
     service,
@@ -44,6 +58,7 @@ export async function createApp(opts: AppOptions = {}): Promise<App> {
     async close() {
       await service.close();
       await pool.closeAll();
+      cache?.close();
     },
   };
 }
