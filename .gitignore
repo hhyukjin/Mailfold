@@ -8,3 +8,4 @@ probe-report.json
 config/accounts.json
 .DS_Store
 bench-report.json
+bench-headers-report.json
