@@ -89,6 +89,15 @@
         발송 미리 보기+확인, 원격 웹 UI는 OAuth 로그인 세션 뒤에만, 원격 대량 적용은 OTP 재입력. 구현은 아직(원격은 계속 읽기 전용).
       - 테스트: bulk.test.ts(+10, 1개 수정), mcp-write.test.ts(+1, 1개 수정). 전체 242개 통과. memory provider에 visible(표시 제한 흉내) 추가.
 
+- [x] K. 실제 확인 2 (2026-12-04, 소유자 허락 메일: gmail2 renderhub 프로모션, naver1 AliExpress·전자신문인터넷).
+      - gmail2 renderhub 프로모션 탭 2통: update_messages trash → restore → 받은편지함·프로모션 탭·label·읽음 처음과 같음. 다시 trash → undo_job도 같음.
+      - naver1 (안전 규칙은 일회용 스크립트로 우회, imapflow 직접): 1통, 3통 휴지통 MOVE → COPYUID 새 UID(=원래 UID 그대로)로 휴지통에서 보임,
+        Message-ID 검색도 됨 → 프로모션으로 MOVE, 읽음 표시 같음. 휴지통은 최신(UID 큰) 5,000통이 보이고 오래된 것이 밀려났다가 꺼내면 돌아옴.
+      - 끝 상태: 휴지통 5,000통·보이는 UID 8645~15460(처음과 같음), AliExpress 프로모션 57, 전자신문 55, renderhub INBOX 그대로, 테스트 메일 휴지통 0통.
+      - 네이버 휴지통 새 안전 규칙 제안(코드 미반영, 결정 대기): ① 휴지통 4,900통 사전 거부 없앰 ② 옮긴 뒤 새 UID가 휴지통에서 보이는지 확인,
+        안 보이면 즉시 멈추고 목록 보고(지금 코드 그대로) ③ 네이버 휴지통 job 하나는 최대 4,500통(자기 메일이 밀려나지 않게)
+        ④ 되돌리기는 그 뒤에 휴지통에 들어온 메일이 약 5,000통을 넘기 전까지만 가능하다고 안내 ⑤ 다른 폴더는 실험 전까지 4,900 규칙 유지.
+
 ## 다음에 할 일 후보
 - 원격 쓰기 구현 (architecture §12.1 순서): scope별 tool 등록 → consent scope 선택 → apply_plan OTP → 원격 웹 UI 세션 → 5단계 발송.
 - 네이버 실제 정리: Mailfold-정리 폴더로 move하는 흐름을 지정 테스트 메일로 확인 (표시 제한 확인 포함).
