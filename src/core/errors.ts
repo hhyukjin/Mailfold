@@ -12,6 +12,7 @@ export type ErrorCode =
   | "THROTTLED"
   | "UIDVALIDITY_CHANGED"
   | "TRASH_NOT_FOUND"
+  | "NOT_VISIBLE"
   | "NOT_FOUND"
   | "VALIDATION"
   | "UNSUPPORTED"

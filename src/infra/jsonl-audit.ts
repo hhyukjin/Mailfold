@@ -35,4 +35,8 @@ export class JsonlAuditLog implements AuditLog {
   undoOf(jobId: string): AuditEntry[] {
     return this.entries.filter((e) => e.undoOf === jobId);
   }
+
+  all(): AuditEntry[] {
+    return this.entries;
+  }
 }

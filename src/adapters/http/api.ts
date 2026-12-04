@@ -18,7 +18,7 @@ const ACTIONS = ["move", "trash", "archive", "mark_read", "mark_unread", "flag",
 const schemas = {
   search: z.object({ filter: z.unknown().optional(), limit: z.number().int().min(1).max(100).optional(), order: z.enum(["date_desc", "date_asc"]).optional(), cursor: z.string().optional() }),
   stats: z.object({ filter: z.unknown().optional(), groupBy: z.enum(["sender", "domain", "month", "folder", "account"]), top: z.number().int().min(1).max(50).optional() }),
-  update: z.object({ ids: z.array(z.string().min(1)).min(1).max(MAX_UPDATE_IDS), action: z.enum(ACTIONS), destination: z.string().min(1).max(200).optional() }),
+  update: z.object({ ids: z.array(z.string().min(1)).min(1).max(MAX_UPDATE_IDS), action: z.enum([...ACTIONS, "restore"]), destination: z.string().min(1).max(200).optional() }),
   createFolder: z.object({ account: z.string().min(1), path: z.string().min(1).max(200) }),
   plan: z.object({ action: z.enum(ACTIONS), filter: z.unknown(), destination: z.string().min(1).max(200).optional(), includeProtected: z.boolean().optional() }),
   apply: z.object({ planId: z.string().min(1), fingerprint: z.string().min(1) }),

@@ -6,6 +6,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it } from "vitest";
 import { createMcpServer } from "../../src/adapters/mcp/server.js";
 import { MailService } from "../../src/core/mail-service.js";
+import { MemoryAuditLog } from "../../src/core/bulk.js";
 import { account, makeMessages, MemoryProvider } from "../support/memory-provider.js";
 
 let client: Client | undefined;
@@ -30,7 +31,7 @@ function providers(opts: { naverTrash?: number } = {}) {
 
 async function connect(opts: { naverTrash?: number } = {}) {
   const p = providers(opts);
-  const server = createMcpServer(new MailService([p.naver, p.gmail]));
+  const server = createMcpServer(new MailService([p.naver, p.gmail], { audit: new MemoryAuditLog() }));
   const [a, b] = InMemoryTransport.createLinkedPair();
   client = new Client({ name: "test", version: "0" });
   await Promise.all([server.connect(a), client.connect(b)]);
@@ -43,6 +44,18 @@ const ids = async (c: Client, filter: Record<string, unknown>) =>
   (await call(c, "search_messages", { filter, limit: 50 })).items.map((m: { id: string }) => m.id) as string[];
 
 describe("쓰기 tool", () => {
+  it("trash → jobId로 undo_job, restore는 휴지통 메일을 원래 폴더로", async () => {
+    const { c } = await connect();
+    const target = await ids(c, { accounts: ["naver1"], fromDomain: ["aliexpress.com"] });
+    const t = await call(c, "update_messages", { ids: target, action: "trash" });
+    expect(t.jobId).toMatch(/^job_/);
+    expect((await call(c, "undo_job", { jobId: t.jobId })).status).toBe("done");
+    const again = await call(c, "update_messages", { ids: await ids(c, { accounts: ["naver1"], fromDomain: ["aliexpress.com"] }), action: "trash" });
+    const r = await call(c, "update_messages", { ids: again.moved.map((m: { newId: string }) => m.newId), action: "restore" });
+    expect(r).toMatchObject({ action: "restore", ok: 3, failed: [] });
+    expect(r.moved.every((m: { folder: string }) => m.folder === "INBOX")).toBe(true);
+  });
+
   it("mark_read → 검색 결과에서 읽음으로 보인다", async () => {
     const { c } = await connect();
     const target = await ids(c, { accounts: ["naver1"], fromDomain: ["aliexpress.com"] });
@@ -155,11 +168,11 @@ describe("대량 정리 tool (plan → apply → get_job → undo)", () => {
     expect(await ids(c, { accounts: ["naver1"], unread: true })).toEqual(unreadBefore);
   });
 
-  it("네이버 휴지통 대량 계획은 거부, 없는 job은 NOT_FOUND", async () => {
-    const { c } = await connect();
+  it("네이버 휴지통이 IMAP 표시 제한(5,000)에 가까우면 대량 계획은 거부, 없는 job은 NOT_FOUND", async () => {
+    const { c } = await connect({ naverTrash: 4900 });
     const r = await c.callTool({ name: "plan_bulk_action", arguments: { action: "trash", filter: { accounts: ["naver1"], fromDomain: ["aliexpress.com"] } } });
     expect(r.isError).toBe(true);
-    expect(json(r).error.message).toContain("상한");
+    expect(json(r).error.message).toContain("5000통까지만");
     const j = await c.callTool({ name: "get_job", arguments: { jobId: "job_x" } });
     expect(j.isError).toBe(true);
   });

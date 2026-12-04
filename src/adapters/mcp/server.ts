@@ -26,7 +26,7 @@ const INSTRUCTIONS = [
   "- 계정은 ID(gmail1, naver1 등)나 사용자가 붙인 별칭으로 가리킵니다. 모르면 list_accounts를 먼저 부르세요.",
   "- 메일을 정리하려면 먼저 mailbox_stats로 발신자·도메인별 규모를 보고, search_messages로 확인하세요.",
   "- 본문은 get_message로 필요한 메일만 읽으세요. 검색 결과에는 header만 들어 있습니다.",
-  "- update_messages로 메일 몇 통(최대 50)을 id로 옮기기·휴지통·보관·읽음·별표 처리할 수 있습니다. 실행 전에 대상과 작업을 사용자에게 보여 주고 확인을 받으세요.",
+  "- update_messages로 메일 몇 통(최대 50)을 id로 옮기기·휴지통·복원·보관·읽음·별표 처리할 수 있습니다. 실행 전에 대상과 작업을 사용자에게 보여 주고 확인을 받으세요. 결과의 jobId로 undo_job을 부르면 되돌립니다.",
   "- 휴지통은 서버가 알려 준 휴지통으로만 옮기고, 영구 삭제는 하지 않습니다. 결과의 newId가 옮겨진 메일의 새 id입니다.",
   "- 폴더(Gmail은 label)가 필요하면 create_folder로 만드세요.",
   `- 50통이 넘는 정리는 plan_bulk_action으로 미리 보기를 만들고(최대 ${MAX_PLAN_MESSAGES}통, 별표·Gmail 중요·최근 7일 메일은 기본 제외), 사용자에게 요약을 보여 확인받은 뒤 apply_plan(planId, fingerprint)으로 실행하세요.`,
@@ -188,11 +188,13 @@ export function createMcpServer(service: MailService, bulk: BulkService = new Bu
       title: "메일 처리 (최대 50통)",
       description:
         "search_messages 결과의 id로 메일을 직접 처리합니다. action: move(destination 폴더로 옮기기), trash(휴지통으로, 영구 삭제 아님), " +
-        "archive(Gmail은 받은편지함에서 빼기, 네이버는 읽음 처리만), mark_read, mark_unread, flag(별표), unflag. " +
-        "옮기면 메일 id가 바뀌므로 결과의 moved[].newId를 쓰세요. 실행 전에 사용자에게 대상과 작업을 확인받으세요.",
+        "archive(Gmail은 받은편지함에서 빼기, 네이버는 읽음 처리만), mark_read, mark_unread, flag(별표), unflag, " +
+        "restore(휴지통 메일을 휴지통에 넣기 전 폴더로, 기록이 없으면 받은편지함으로. 읽음 표시는 그대로). " +
+        "옮기면 메일 id가 바뀌므로 결과의 moved[].newId를 쓰세요. 결과의 jobId로 undo_job을 부르면 되돌립니다. " +
+        "네이버는 옮길 폴더(휴지통 포함)가 4,900통 이상이면 거부합니다(IMAP 폴더당 5,000통 표시 제한). 실행 전에 사용자에게 대상과 작업을 확인받으세요.",
       inputSchema: {
         ids: z.array(z.string().min(1)).min(1).max(MAX_UPDATE_IDS).describe(`search_messages 결과의 id (1~${MAX_UPDATE_IDS}개)`),
-        action: z.enum(["move", "trash", "archive", "mark_read", "mark_unread", "flag", "unflag"]),
+        action: z.enum(["move", "trash", "archive", "mark_read", "mark_unread", "flag", "unflag", "restore"]),
         destination: z.string().min(1).max(200).optional().describe("move일 때 옮길 폴더 경로 (list_folders의 path)"),
       },
       annotations: WRITE_DESTRUCTIVE,
@@ -202,6 +204,7 @@ export function createMcpServer(service: MailService, bulk: BulkService = new Bu
         const r = await service.updateMessages(ids, action, destination ? { destination } : {});
         return ok({
           action: r.action,
+          ...(r.jobId ? { jobId: r.jobId } : {}),
           ok: r.ok,
           failed: r.failed,
           ...(r.moved ? { moved: r.moved } : {}),
@@ -243,7 +246,7 @@ export function createMcpServer(service: MailService, bulk: BulkService = new Bu
         "조건(filter)에 맞는 메일로 대량 작업 계획을 만듭니다. 메일은 아직 바꾸지 않습니다. " +
         `대상 UID를 그 순간 그대로 저장하고(30분 유효, 최대 ${MAX_PLAN_MESSAGES}통), 별표·Gmail 중요·최근 7일 메일은 includeProtected 없이는 뺍니다. ` +
         "결과의 총 수·계정/폴더별 수·주요 발신자·샘플을 사용자에게 보여 주고 확인받은 뒤 apply_plan을 부르세요. " +
-        "네이버 계정의 휴지통 대량 이동은 아직 막혀 있습니다(휴지통 상한 미확인).",
+        "네이버는 옮길 폴더(휴지통 포함)가 4,900통 이상이거나 넣은 뒤 5,000통을 넘으면 거부합니다(IMAP 폴더당 5,000통 표시 제한). 그때는 정리용 폴더(예: Mailfold-정리)로 move를 권하세요.",
       inputSchema: {
         action: z.enum(ACTIONS),
         filter: FilterSchema.describe("search_messages와 같은 조건. 조건이 하나도 없으면 거부합니다"),
@@ -307,7 +310,7 @@ export function createMcpServer(service: MailService, bulk: BulkService = new Bu
       description:
         "apply_plan으로 실행한 job을 기록대로 되돌립니다: 옮긴 메일(휴지통 포함)은 원래 폴더로, 바꾼 읽음·별표는 이전 상태로. " +
         "그 사이 다른 곳으로 옮겨진 메일은 되돌리지 못하고 수를 알려 줍니다. job 하나는 한 번만 되돌릴 수 있습니다.",
-      inputSchema: { jobId: z.string().min(1).describe("apply_plan 결과의 jobId") },
+      inputSchema: { jobId: z.string().min(1).describe("apply_plan이나 update_messages 결과의 jobId") },
       annotations: { ...WRITE_SAFE, idempotentHint: false },
     },
     async ({ jobId }) => {

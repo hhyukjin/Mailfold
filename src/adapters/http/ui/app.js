@@ -233,14 +233,16 @@ async function openMessage(id, row) {
   if (matchMedia("(max-width: 760px)").matches) box.scrollIntoView({ block: "start" }); // 좁은 화면에서는 목록 아래에 있음
   try {
     const m = await api(`/api/message?id=${encodeURIComponent(id)}`);
-    const folders = (await foldersOf(m.account)).filter((f) => f.path !== m.folder && f.role !== "trash");
+    const all = await foldersOf(m.account);
+    const inTrash = all.find((f) => f.path === m.folder)?.role === "trash";
+    const folders = all.filter((f) => f.path !== m.folder && f.role !== "trash");
     const dest = el("select", {}, folders.map((f) => el("option", { value: f.path }, f.path)));
     const act = (action, extra = {}) => async (e) => {
       if (action === "trash" && !(await confirmDialog(`"${m.subject}" 메일을 휴지통으로 옮길까요? (영구 삭제는 하지 않습니다)`, "휴지통으로"))) return;
       await guard(e.currentTarget, async () => {
         const r = await api("/api/update", { ids: [id], action, ...extra });
         if (r.ok === 0) throw new Error(r.failed[0]?.error ?? "처리하지 못했습니다.");
-        toast(`${ACTIONS[action]} 완료${r.notes?.length ? ` · ${r.notes.join(" ")}` : ""}`);
+        toast(`${ACTIONS[action] ?? "휴지통에서 복원"} 완료${r.notes?.length ? ` · ${r.notes.join(" ")}` : ""}${r.jobId ? ` · 되돌리기 id ${r.jobId}` : ""}`);
         const newId = r.moved?.[0]?.newId;
         await runSearch(search.filter);
         if (newId) openMessage(newId);
@@ -260,7 +262,7 @@ async function openMessage(id, row) {
         el("button", { class: "secondary", onclick: act("archive") }, "보관"),
         dest,
         el("button", { class: "secondary", onclick: (e) => act("move", { destination: dest.value })(e) }, "이동"),
-        el("button", { class: "danger", onclick: act("trash") }, "휴지통"),
+        inTrash ? el("button", { onclick: act("restore") }, "복원") : el("button", { class: "danger", onclick: act("trash") }, "휴지통"),
       ),
       m.attachments?.length ? el("div", { class: "muted" }, `첨부: ${m.attachments.map((a) => `${a.filename} (${fmtBytes(a.size)})`).join(", ")}`) : null,
       el("pre", {}, m.text || "(본문 없음)"),

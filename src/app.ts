@@ -6,7 +6,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ConfigSource } from "./config/source.js";
 import { FileConfigSource } from "./config/source.js";
-import { BulkService } from "./core/bulk.js";
+import { BulkService, MemoryAuditLog } from "./core/bulk.js";
 import { MailService, type MailServiceOptions } from "./core/mail-service.js";
 import { JsonlAuditLog } from "./infra/jsonl-audit.js";
 import { ConnectionPool, type ConnectionPoolOptions } from "./infra/connection-pool.js";
@@ -61,9 +61,11 @@ export async function createApp(opts: AppOptions = {}): Promise<App> {
   const cachePath = opts.cachePath ?? defaultCachePath();
   const cache = cachePath ? new SqliteSummaryCache(cachePath) : undefined;
   const providers = accounts.map((a) => new ImapProvider(a, pool, { ...opts.provider, ...(cache ? { cache } : {}) }));
-  const service = new MailService(providers, opts.service);
   const auditPath = opts.auditPath ?? defaultAuditPath();
-  const bulk = new BulkService(service, auditPath ? { audit: new JsonlAuditLog(auditPath) } : {});
+  // 단건(update_messages)과 대량(apply) 기록을 한 곳에 남겨, 어느 쪽 jobId든 undo_job으로 되돌립니다.
+  const audit = auditPath ? new JsonlAuditLog(auditPath) : new MemoryAuditLog();
+  const service = new MailService(providers, { ...opts.service, audit });
+  const bulk = new BulkService(service, { audit });
   return {
     service,
     bulk,

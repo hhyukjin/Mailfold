@@ -121,6 +121,8 @@ export interface AuditLog {
   byJob(jobId: string): AuditEntry[];
   /** 이 job을 되돌린 기록 (이미 되돌렸는지 확인용) */
   undoOf(jobId: string): AuditEntry[];
+  /** 모든 기록 (오래된 순). 휴지통 메일의 원래 위치를 찾을 때 씁니다. */
+  all(): AuditEntry[];
 }
 
 export interface WarmResult {

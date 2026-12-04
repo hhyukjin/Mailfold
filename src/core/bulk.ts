@@ -8,12 +8,15 @@
  * - plan과 job 상태는 메모리에만 있습니다 (TTL 30분). audit은 AuditLog(기본 data/audit.jsonl)에 남아
  *   server를 다시 띄워도 undo_job을 할 수 있습니다.
  */
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { asMailfoldError, MailfoldError, notFoundError, validationError } from "./errors.js";
 import { normalizeFilter, type Filter } from "./filter.js";
 import type { MailService, UpdateAction } from "./mail-service.js";
 import type { AuditEntry, AuditLog, FlagChange, MailProvider, MoveResult } from "./ports.js";
 import type { FolderWithCounts, MessageSummary, PartialFailure } from "./types.js";
+import { checkFolderRoom, differs, gmailSafeMove, invisibleAfterMove, labelsToKeep, newId, notVisibleError, reapplyLabels, uidOf } from "./write-guards.js";
+
+export { gmailSafeMove } from "./write-guards.js";
 
 export type BulkAction = UpdateAction;
 
@@ -64,6 +67,8 @@ export interface Job {
   errors: Array<{ account: string; folder: string; message: string; uids: number[] }>;
   notes: string[];
   undoneBy?: string;
+  /** 되돌릴 수 없는 결과가 나와 남은 배치를 멈췄으면 true */
+  halted?: boolean;
 }
 
 export interface BulkOptions {
@@ -87,6 +92,9 @@ export class MemoryAuditLog implements AuditLog {
   undoOf(jobId: string) {
     return this.entries.filter((e) => e.undoOf === jobId);
   }
+  all() {
+    return this.entries;
+  }
 }
 
 const NON_RETRYABLE = new Set(["VALIDATION", "UIDVALIDITY_CHANGED", "NOT_FOUND", "TRASH_NOT_FOUND", "UNSUPPORTED", "AUTH"]);
@@ -107,7 +115,7 @@ export class BulkService {
     private readonly service: MailService,
     opts: BulkOptions = {},
   ) {
-    this.audit = opts.audit ?? new MemoryAuditLog();
+    this.audit = opts.audit ?? service.auditLog ?? new MemoryAuditLog();
     this.now = opts.now ?? Date.now;
     this.via = opts.via ?? "mcp";
     this.waitMs = opts.waitMs ?? 20_000;
@@ -134,15 +142,6 @@ export class BulkService {
     if (action === "archive" && !filter.folders) filter = { ...filter, scope: "inbox" };
 
     const providers = this.service.resolveProviders(filter.accounts);
-    if (action === "trash") {
-      const naver = providers.filter((p) => p.account.strategy !== "gmail");
-      if (naver.length > 0) {
-        throw validationError(
-          `${naver.map((p) => p.account.id).join(", ")}: 휴지통 개수 상한이 확인되지 않아 대량 휴지통 이동은 하지 않습니다.`,
-          "Gmail 계정만 accounts에 지정하거나, 네이버는 update_messages로 50통 이하씩 옮겨 주세요. 상한 확인 절차는 docs/architecture.md §6.3.2에 있습니다.",
-        );
-      }
-    }
 
     const { results, partial, notes } = await this.service.findTargets(filter);
     const matched = results.reduce((n, r) => n + r.uids.length, 0);
@@ -257,6 +256,17 @@ export class BulkService {
       warnings.push("Gmail 전체보관함에 있는 메일은 옮기지 않고 label만 붙입니다 (전체보관함에는 그대로 남음).");
     }
 
+    // 일반 IMAP(네이버): 옮긴 뒤 폴더가 5,000통을 넘으면 IMAP에서 안 보여 되돌릴 수 없으므로 미리 거부합니다.
+    // 휴지통도 같은 규칙입니다 (네이버 휴지통이 4,900통 이상이면 거부 → 웹에서 비우거나 정리용 폴더로 move).
+    for (const [account, n] of Object.entries(byAccount)) {
+      if (action === "move") await checkFolderRoom(this.service.provider(account)!, destination!, n);
+      if (action === "trash") {
+        const p = this.service.provider(account)!;
+        const trash = (await foldersOf(p)).find((f) => f.role === "trash");
+        if (trash) await checkFolderRoom(p, trash.path, n);
+      }
+    }
+
     const plan: Plan = {
       id: newId("pln"),
       createdAt: new Date(now).toISOString(),
@@ -340,11 +350,17 @@ export class BulkService {
       return;
     }
     for (let i = 0; i < batches.length; i++) {
+      if (job.halted) return;
       const batch = batches[i]!;
       try {
         const r = await this.retryOnce(() => this.applyBatch(job, plan, provider, t, batch));
-        job.progress.done += r.done;
+        job.progress.done += r.done - r.invisible.length;
         job.progress.skipped += batch.length - r.done;
+        if (r.invisible.length) {
+          this.fail(job, t.account, t.folder, r.invisible, notVisibleError(t.account, r.destination ?? "?", r.invisible.length));
+          job.halted = true;
+          return;
+        }
       } catch (e) {
         const err = asMailfoldError(e, t.account);
         this.audit.append({ ...this.entryBase(job, t.account), kind: flagChangeFor(plan.action, provider.account.strategy === "gmail") ? "flags" : "move", from: { folder: t.folder, uidValidity: t.uidValidity, uids: batch }, ok: false, error: err.message });
@@ -358,14 +374,14 @@ export class BulkService {
     }
   }
 
-  private async applyBatch(job: Job, plan: Plan, p: MailProvider, t: PlanTarget, uids: number[]): Promise<{ done: number }> {
+  private async applyBatch(job: Job, plan: Plan, p: MailProvider, t: PlanTarget, uids: number[]): Promise<{ done: number; invisible: number[]; destination?: string }> {
     const gmail = p.account.strategy === "gmail";
     const change = flagChangeFor(plan.action, gmail);
     if (change) {
       // 바꾸기 전 표시를 읽어 두고, 실제로 상태가 바뀌는 UID만 undo 대상으로 기록합니다.
       const before = new Map((await p.fetchSummaries(t.folder, t.uidValidity, uids)).map((m) => [uidOf(m), m]));
       const present = uids.filter((u) => before.has(u));
-      if (present.length === 0) return { done: 0 };
+      if (present.length === 0) return { done: 0, invisible: [] };
       const r = await p.setFlags(t.folder, t.uidValidity, present, change);
       const changed = r.updated.filter((u) => differs(before.get(u)!, change));
       this.audit.append({
@@ -375,23 +391,19 @@ export class BulkService {
         flags: { change, changed },
         ok: true,
       });
-      return { done: r.updated.length };
+      return { done: r.updated.length, invisible: [] };
     }
 
     const folders = await p.listFolders({ withCounts: false });
     let dest: string;
     if (plan.action === "trash") {
       // Gmail은 휴지통으로 옮기면 label(받은편지함 포함)이 모두 떨어지므로 먼저 기록해 둡니다.
-      const labels: Record<string, string[]> = {};
-      if (gmail) {
-        for (const m of await p.fetchSummaries(t.folder, t.uidValidity, uids)) {
-          const keep = (m.labels ?? []).filter((l) => l === "\\Inbox" || !l.startsWith("\\"));
-          if (keep.length) labels[String(uidOf(m))] = keep;
-        }
-      }
+      const labels = gmail ? labelsToKeep(await p.fetchSummaries(t.folder, t.uidValidity, uids)) : undefined;
+      const trash = folders.find((f) => f.role === "trash");
+      if (trash) await checkFolderRoom(p, trash.path, uids.length);
       const r = await p.trash(t.folder, t.uidValidity, uids);
-      this.auditMove(job, t, "move", r, Object.keys(labels).length ? labels : undefined);
-      return { done: r.moved.length };
+      this.auditMove(job, t, "move", r, labels);
+      return { done: r.moved.length, invisible: await invisibleAfterMove(p, r), destination: r.destination };
     }
     if (plan.action === "archive") {
       const all = folders.find((f) => f.role === "all");
@@ -400,9 +412,10 @@ export class BulkService {
     } else {
       dest = plan.destination!;
     }
+    await checkFolderRoom(p, dest, uids.length);
     const { kind, result } = await gmailSafeMove(p, folders, t.folder, t.uidValidity, uids, dest);
     this.auditMove(job, t, kind, result);
-    return { done: result.moved.length };
+    return { done: result.moved.length, invisible: await invisibleAfterMove(p, result), destination: result.destination };
   }
 
   // ───────────────────────── undo ─────────────────────────
@@ -469,32 +482,13 @@ export class BulkService {
     }
     const { kind, result } = await gmailSafeMove(p, folders, target.folder, target.uidValidity, uids, e.from.folder);
     this.auditMove(job, { account: e.account, ...target }, kind, result);
-    if (e.labels && result.destinationUidValidity) await this.restoreLabels(job, p, folders, e, result);
+    if (e.labels && result.destinationUidValidity) {
+      const trashToOriginal = new Map(to.uidMap.map((m) => [m.to, m.from]));
+      const { copies, notes } = await reapplyLabels(p, folders, result, (u) => trashToOriginal.get(u), e.labels);
+      for (const c of copies) this.auditMove(job, { account: e.account, folder: result.destination, uidValidity: result.destinationUidValidity }, "copy", c);
+      job.notes.push(...notes);
+    }
     return result.moved.length;
-  }
-
-  /** Gmail 휴지통 되돌리기: 원래 폴더로 옮긴 뒤 기록해 둔 label을 label 폴더 COPY로 다시 붙입니다. */
-  private async restoreLabels(job: Job, p: MailProvider, folders: FolderWithCounts[], e: AuditEntry, back: MoveResult) {
-    const trashToOriginal = new Map(e.to!.uidMap.map((m) => [m.to, m.from]));
-    const byLabel = new Map<string, number[]>();
-    for (const { from: trashUid, to: newUid } of back.uidMap) {
-      const original = trashToOriginal.get(trashUid);
-      for (const label of e.labels![String(original)] ?? []) byLabel.set(label, [...(byLabel.get(label) ?? []), newUid]);
-    }
-    for (const [label, uids] of byLabel) {
-      const path = label === "\\Inbox" ? folders.find((f) => f.role === "inbox")?.path : folders.find((f) => f.path === label && f.selectable)?.path;
-      if (!path) {
-        job.notes.push(`[${e.account}] "${label}" label을 찾지 못해 ${uids.length}통에 다시 붙이지 못했습니다.`);
-        continue;
-      }
-      if (path === back.destination) continue;
-      try {
-        const r = await p.copy(back.destination, back.destinationUidValidity!, uids, path);
-        this.auditMove(job, { account: e.account, folder: back.destination, uidValidity: back.destinationUidValidity! }, "copy", r);
-      } catch (err) {
-        job.notes.push(`[${e.account}] "${label}" label을 다시 붙이지 못했습니다: ${asMailfoldError(err).message}`);
-      }
-    }
   }
 
   // ───────────────────────── 내부 ─────────────────────────
@@ -531,6 +525,8 @@ export class BulkService {
             : `${skipped}통은 이미 없어서(옮겨졌거나 지워짐) 건너뛰었습니다.`,
         );
       }
+      const left = job.progress.total - done - skipped - failed;
+      if (job.halted && left > 0) job.notes.push(`되돌릴 수 없는 결과가 나와 멈췄습니다. 남은 ${left}통은 처리하지 않았습니다.`);
       job.finishedAt = new Date(this.now()).toISOString();
       this.running.delete(job.id);
     });
@@ -601,15 +597,6 @@ export class BulkService {
   }
 }
 
-/**
- * Gmail 전체보관함(\All)에서 MOVE하면 Gmail 설정에 따라 결과가 달라질 수 있어,
- * 그때는 원본을 두고 label만 붙입니다(COPY). 그 밖에는 MOVE.
- */
-export async function gmailSafeMove(p: MailProvider, folders: FolderWithCounts[], folder: string, uidValidity: string, uids: number[], destination: string) {
-  const fromAll = p.account.strategy === "gmail" && folders.find((f) => f.path === folder)?.role === "all";
-  if (fromAll) return { kind: "copy" as const, result: await p.copy(folder, uidValidity, uids, destination) };
-  return { kind: "move" as const, result: await p.move(folder, uidValidity, uids, destination) };
-}
 
 function flagChangeFor(action: BulkAction, gmail: boolean): FlagChange | undefined {
   switch (action) {
@@ -628,28 +615,17 @@ function flagChangeFor(action: BulkAction, gmail: boolean): FlagChange | undefin
   }
 }
 
-function differs(m: MessageSummary, change: FlagChange): boolean {
-  if (change.seen !== undefined && m.unread !== !change.seen) return true;
-  if (change.flagged !== undefined && m.flagged !== change.flagged) return true;
-  return false;
-}
 
 function hasCondition(f: Filter): boolean {
   const keys: Array<keyof Filter> = ["folders", "from", "fromDomain", "subjectContains", "textContains", "after", "before", "unread", "flagged", "largerThan", "gmailQuery"];
   return keys.some((k) => f[k] !== undefined);
 }
 
-function uidOf(m: MessageSummary): number {
-  return Number(m.id.slice(m.id.lastIndexOf(":") + 1));
-}
 
 function fingerprint(action: string, destination: string | undefined, targets: PlanTarget[]): string {
   return createHash("sha256").update(JSON.stringify({ action, destination, targets })).digest("hex").slice(0, 16);
 }
 
-function newId(prefix: string): string {
-  return `${prefix}_${randomBytes(9).toString("base64url")}`;
-}
 
 function chunk<T>(xs: T[], n: number): T[][] {
   const out: T[][] = [];

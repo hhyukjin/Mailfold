@@ -35,7 +35,7 @@ export class MemoryProvider implements MailProvider {
 
   constructor(
     readonly account: AccountInfo,
-    private readonly folders: Record<string, { role?: FolderWithCounts["role"]; uidValidity?: string; selectable?: boolean; messages: MemMessage[] }>,
+    private readonly folders: Record<string, { role?: FolderWithCounts["role"]; uidValidity?: string; selectable?: boolean; messages: MemMessage[]; visible?: number }>,
   ) {}
 
   async listFolders(): Promise<FolderWithCounts[]> {
@@ -48,8 +48,8 @@ export class MemoryProvider implements MailProvider {
       flags: [],
       selectable: f.selectable ?? true,
       ...(f.role ? { role: f.role, roleSource: "server" as const } : {}),
-      messages: f.messages.length,
-      unseen: f.messages.filter((m) => m.unread).length,
+      messages: this.visibleOf(f).length,
+      unseen: this.visibleOf(f).filter((m) => m.unread).length,
     }));
   }
 
@@ -57,7 +57,7 @@ export class MemoryProvider implements MailProvider {
     this.calls.push(`search:${folder}`);
     if (this.failWith) throw this.failWith;
     const f = this.folder(folder);
-    const uids = f.messages.filter((m) => matches(m, filter)).map((m) => m.uid).sort((a, b) => a - b);
+    const uids = this.visibleOf(f).filter((m) => matches(m, filter)).map((m) => m.uid).sort((a, b) => a - b);
     return { account: this.account.id, folder, uidValidity: f.uidValidity ?? "1", uids };
   }
 
@@ -66,7 +66,7 @@ export class MemoryProvider implements MailProvider {
     const f = this.folder(folder);
     if ((f.uidValidity ?? "1") !== uidValidity) throw uidValidityChangedError(this.account.id, folder);
     const set = new Set(uids);
-    return f.messages.filter((m) => set.has(m.uid)).map((m) => this.summary(folder, f.uidValidity ?? "1", m));
+    return this.visibleOf(f).filter((m) => set.has(m.uid)).map((m) => this.summary(folder, f.uidValidity ?? "1", m));
   }
 
   async fetchDetail(folder: string, uidValidity: string, uid: number, opts: DetailOptions): Promise<MessageDetail> {
@@ -181,6 +181,12 @@ export class MemoryProvider implements MailProvider {
   }
 
   async close() {}
+
+  /** 네이버 흉내: visible이 있으면 IMAP에는 UID가 작은 순서로 그만큼만 보입니다 (폴더당 5,000통 표시 제한 관찰, 2026-12-04). */
+  private visibleOf(f: { messages: MemMessage[]; visible?: number }): MemMessage[] {
+    if (f.visible === undefined) return f.messages;
+    return [...f.messages].sort((a, b) => a.uid - b.uid).slice(0, f.visible);
+  }
 
   private folder(path: string) {
     const f = this.folders[path];
