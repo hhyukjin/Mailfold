@@ -62,10 +62,19 @@
       POST는 같은 Origin + X-Mailfold: 1 header 필수, CSP default-src 'self'. 원격 모드에는 /ui·/api 없음 (테스트로 확인).
       테스트: test/integration/web-ui.test.ts (6), oauth-flow에 원격 404 테스트 1개. 데모 데이터로 화면 확인 (다크·라이트·모바일).
       실제 계정으로 UI를 눌러 본 적은 아직 없음.
+- [x] J. 휴지통 복원 규칙 B "항상 받은편지함" (2026-12-04 소유자 결정, architecture §7.5).
+      - 실험 (gmail2 클래스룸 5통, 9가지, 끝난 뒤 43통 모두 처음 상태로 확인. 스크립트는 저장소 밖):
+        IMAP 휴지통 이동은 방법과 상관없이 \Inbox를 항상 뗌, label 폴더에서 옮기면 그 label도 뗌,
+        다른 label·별표·읽음은 유지. 휴지통에서 STORE -X-GM-LABELS \Trash는 Gmail이 무시.
+        보관 메일 수: gmail1 0, gmail2 3, gmail3 0 → 거의 보관을 안 씀.
+      - 바꾼 것: undo_job의 휴지통 되돌리기와 restore 모두 휴지통 → INBOX MOVE (Gmail·네이버). 이전 위치·label 기록 제거
+        (AuditEntry.labels, labelsToKeep, reapplyLabels, findTrashOrigin 삭제). 남긴 것: uidMap(옮긴 뒤 새 UID), flags.changed, from 폴더.
+        restore를 undo하면 다시 휴지통(trash 사용). 예전 audit 줄의 labels 필드는 무시하고 읽음(테스트 있음).
+      - 결과로 보관 메일·다른 폴더 메일·label 폴더에서 지운 Gmail 메일은 그 자리가 아니라 받은편지함으로 돌아옴 (문서화).
 - [x] I. 휴지통 복원 원칙·네이버 표시 제한·원격 쓰기 설계 (2026-12-05, 코드·테스트·문서만, 실제 계정 변경 없음).
-      - 복원 원칙 (architecture §7.5): 휴지통에 넣기 직전 위치로(Gmail은 label 다시 붙임), 읽음·별표는 그대로.
-        기록이 없으면 받은편지함으로(읽음 표시 그대로). update_messages도 audit에 기록하고 jobId를 돌려줌 → undo_job 가능.
-        새 action restore (update_messages, /api/update, 웹 UI 휴지통 메일 "복원" 버튼). restore도 기록됨.
+      - 복원 원칙: 처음엔 "휴지통 직전 위치로 + 위치 기록"으로 만들었다가 J에서 "항상 받은편지함, 기록 없음"으로 바꿈.
+        update_messages도 audit에 최소 기록(uidMap·표시)을 남기고 jobId를 돌려줌 → undo_job 가능.
+        새 action restore (update_messages, /api/update, 웹 UI 휴지통 메일 "복원" 버튼). restore도 기록됨(undo하면 다시 휴지통).
         app.ts에서 MailService와 BulkService가 같은 audit(data/audit.jsonl)을 씀.
       - 네이버 (architecture §6.3): 웹 약 8,000통 vs IMAP 5,000통 관찰 → IMAP 폴더당 5,000통 표시 제한으로 결론.
         공통 규칙 core/write-guards.ts: 옮길 폴더(휴지통 포함)가 4,900통 이상이거나 넣은 뒤 5,000 초과면 거부(단건·plan·apply 배치마다).
@@ -78,7 +87,7 @@
 ## 다음에 할 일 후보
 - 원격 쓰기 구현 (architecture §12.1 순서): scope별 tool 등록 → consent scope 선택 → apply_plan OTP → 원격 웹 UI 세션 → 5단계 발송.
 - 네이버 실제 정리: Mailfold-정리 폴더로 move하는 흐름을 지정 테스트 메일로 확인 (표시 제한 확인 포함).
-- restore·단건 jobId undo를 실제 계정 지정 테스트 메일로 확인.
+- restore·단건 jobId undo를 실제 계정 지정 테스트 메일로 확인 (규칙 B: 휴지통 → INBOX).
 - 웹 UI 실제 계정 확인 (지정 테스트 메일로).
 
 ## 작업 방식 메모
