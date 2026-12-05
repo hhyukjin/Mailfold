@@ -29,7 +29,7 @@ export interface MailProvider {
   /** header cache를 미리 채웁니다 (선택 기능). */
   warm?(folder: string): Promise<WarmResult>;
 
-  // ---- 쓰기 (2단계, docs/architecture.md §6.4, §7) ----
+  // ---- 쓰기 (2단계, docs/architecture.md §6.5, §7) ----
   // 공통 규칙
   // - uidValidity가 현재 값과 다르면 아무것도 하지 않고 UidValidityChangedError를 던집니다.
   // - 폴더는 SELECT(쓰기)로 열고, EXPUNGE는 절대 보내지 않습니다 (MOVE / UID STORE만).

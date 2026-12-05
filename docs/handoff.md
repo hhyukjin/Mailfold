@@ -106,6 +106,8 @@
       - memory provider: visible = 최신 N통(실측과 같게), visibleOldest = 안 보이는 경우 흉내, 안 보이는 UID는 MOVE 불가.
       - 테스트 245개 (+2, 3개 수정).
 
+- [x] M. 계정별 유의점·정책 정리 (2026-12-05): README "메일 계정별 유의점", architecture §6.4(요약)·§6.2(Gmail 확정 사항)·Q3 확정. 소유자 요청으로 push.
+
 ## 다음에 할 일 후보
 - 원격 쓰기 구현 (architecture §12.1 순서): scope별 tool 등록 → consent scope 선택 → apply_plan OTP → 원격 웹 UI 세션 → 5단계 발송.
 - 네이버 실제 정리: Mailfold-정리 폴더로 move하는 흐름을 지정 테스트 메일로 확인 (표시 제한 확인 포함).
