@@ -72,9 +72,12 @@ describe("MailService 검색", () => {
     await expect(service.search({ accounts: ["naver9"] })).rejects.toMatchObject({ code: "NOT_FOUND", hint: expect.stringContaining("naver1(개인 네이버)") });
   });
 
-  it("folders는 계정 하나와 함께만, 없는 폴더는 오류", async () => {
+  it("folders는 계정 하나와 함께만 (INBOX는 예외), 없는 폴더는 오류", async () => {
     const { service } = setup();
-    await expect(service.search({ folders: ["INBOX"] })).rejects.toThrow(/계정을 하나만/);
+    await expect(service.search({ folders: ["INBOX", "Deleted Messages"] })).rejects.toThrow(/계정을 하나만/);
+    const inbox = await service.search({ folders: ["INBOX"] }, { limit: 100 });
+    expect(new Set(inbox.items.map((m) => m.account)).size).toBeGreaterThan(1); // 모든 계정의 받은편지함
+    expect(inbox.items.every((m) => m.folder === "INBOX")).toBe(true);
     await expect(service.search({ accounts: ["naver1"], folders: ["광고"] })).rejects.toThrow(/광고/);
     const r = await service.search({ accounts: ["naver1"], folders: ["Deleted Messages"] });
     expect(r.total).toBe(5); // 직접 지정하면 휴지통도 읽을 수 있음

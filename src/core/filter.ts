@@ -18,7 +18,7 @@ export const FilterSchema = z
       .enum(["default", "inbox", "all"])
       .optional()
       .describe("default: Gmail=전체보관함, 네이버=받은메일함+분류 폴더 / inbox: 받은메일함 중심 / all: 보낸메일·스팸 포함 (휴지통은 항상 제외)"),
-    folders: z.array(NonEmpty).min(1).max(50).optional().describe("특정 폴더 경로만 (scope보다 우선)"),
+    folders: z.array(NonEmpty).min(1).max(50).optional().describe("특정 폴더 경로만 (scope보다 우선). accounts를 하나만 지정해야 합니다 (INBOX만은 여러 계정에 함께 가능)"),
     from: z.array(NonEmpty).min(1).max(50).optional().describe("보낸 사람 주소나 이름의 일부. 여러 개면 OR"),
     fromDomain: z.array(NonEmpty).min(1).max(50).optional().describe('보낸 사람 도메인. 예: "coupang.com". 여러 개면 OR'),
     subjectContains: NonEmpty.optional(),

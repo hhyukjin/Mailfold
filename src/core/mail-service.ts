@@ -439,8 +439,10 @@ export class MailService {
         notes.push(`gmailQuery가 있어 Gmail 계정만 검색했습니다 (제외: ${nonGmail.map((p) => p.account.id).join(", ")}).`);
       }
     }
-    if (filter.folders && (!filter.accounts || filter.accounts.length !== 1)) {
-      throw validationError("folders를 쓸 때는 accounts에 계정을 하나만 지정해 주세요.", "폴더 이름은 계정마다 다릅니다.");
+    // INBOX는 IMAP 규약상 모든 계정에 있는 유일한 이름이라 여러 계정에 함께 쓸 수 있습니다 (웹 UI 첫 화면: 모든 계정의 받은편지함).
+    const onlyInbox = filter.folders?.every((f) => f.toUpperCase() === "INBOX") ?? false;
+    if (filter.folders && !onlyInbox && (!filter.accounts || filter.accounts.length !== 1)) {
+      throw validationError("folders를 쓸 때는 accounts에 계정을 하나만 지정해 주세요.", "폴더 이름은 계정마다 다릅니다 (INBOX만 예외).");
     }
 
     const targets: Target[] = [];
