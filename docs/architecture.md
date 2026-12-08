@@ -570,10 +570,12 @@ output: { ok: number, failed: [{ id, error }], moved?: [{ id, newId }] }
 - 저장소: Node 내장 `node:sqlite`, 파일 `data/mailfold-cache.sqlite` (git 제외, `MAILFOLD_CACHE`로 경로 변경, `off`로 끄기)
 - 저장 내용: 폴더별 UIDVALIDITY, 메일별 날짜·보낸 사람·제목(200자)·크기·flag·Gmail label/메시지 ID. **본문은 저장하지 않습니다**
 - 예상 용량: 한 통 약 260~340B, 현재 6,128통 기준 약 2.4~3.2MB
-- 동기화(폴더 단위, 30초 유지): `UID SEARCH ALL` → 사라진 UID 삭제 → 남은 UID는 flag만 갱신 → 새 UID만 header 받기 (최신부터, 배치마다 저장해 중간에 끊겨도 이어감). UIDVALIDITY가 바뀌면 그 폴더를 비우고 다시 받음
 - 검색 조건 판단은 계속 메일 server의 SEARCH가 하고, cache는 결과의 header 요약을 채우는 데만 씁니다
-- MCP server가 시작되면 background로 cache를 채웁니다 (`warmCache`)
-- 첫 채우기는 약 3.5분(네이버 2계정이 대부분), 이후는 수 초가 목표 (`npm run cache:warm`으로 측정)
+- 결과 한 쪽(UID 200개 이하, `fetchSummaries`): cache에 있는 메일은 flag(Gmail은 label 포함)만 새로 받고, 서버가 돌려주지 않은 UID는 cache에서 지움. 없는 UID만 header를 받음
+- 많은 UID(200개 초과, 통계·plan): 폴더 동기화(30초 유지) `UID SEARCH ALL` → 사라진 UID 삭제 → 남은 UID flag 갱신 → 새 UID header
+- background 맞추기(`provider.warm` / `MailService.warmCache`): server 시작 때와 그 뒤 5분마다(이미 도는 중이면 건너뜀). 받은편지함 → 기본 범위 폴더 순서. 한 번의 연결 안에서 UIDVALIDITY 확인(바뀌면 폴더 비움)·`SEARCH ALL`·사라진 UID 삭제, 그 뒤 새 UID header를 배치마다 **따로 연결을 잡고** 받음(배치 사이에 화면 요청이 끼어듦, 배치마다 UIDVALIDITY 다시 확인). flag는 갱신하지 않음
+- 상태: `MailService.cacheStatus()` → 계정별 idle/syncing/ready/failed, 폴더 진행, 받은 header 수, 마지막 동기화 시각(`folders.synced_at` 최댓값). 웹 UI `GET /api/cache-status`, 사이드바 아래 상태 줄(맞추는 중 2초, 아니면 1분마다 조회)
+- 2026-12-08 변경 이유: 시작 때 맞추기가 cache 약 1만 통의 flag를 계정 연결을 잡은 채 다시 받아, 첫 목록이 189초·사이드바가 93초 기다렸음("cache 준비됨" 244초). 바꾼 뒤 켠 직후 첫 화면 5.5초·사이드바 2.7초·준비 11초, 켜 둔 뒤 첫 화면 1.4초
 
 ### 11.4 bench (1단계에 포함, 읽기 전용)
 `npm run bench`가 계정별로 다음을 재서 `bench-report.json`(git 제외)에 남깁니다.

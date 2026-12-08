@@ -148,6 +148,13 @@
       - /api/message에 htmlInfo(수만), /api/message-frame?id&images=1 (정리된 문서 + CSP default-src 'none', sandbox). 원문은 최근 20통 10분 캐시.
       - 남은 위험: 메일 CSS로 경고 표시를 가릴 수는 있음(무작위 class·!important로 어렵게만), 링크 추적 주소(googleapis 등)도 경고로 보임.
 
+- [x] R. 웹 UI 메일 로딩 속도 (2026-12-08, 소유자 "메일 로딩이 빠르게 안되네. 캐시 준비됨이 없어져서 그런가?").
+      - 원인: "cache 준비됨"은 그대로. 시작 때 warm이 cache 약 1만 통의 flag(Gmail label 포함)를 계정 queue를 잡은 채 다시 받아 첫 목록 189초·사이드바 93초 대기, 준비 로그 244초.
+      - provider.warm(folder): 새 header·삭제 정리만, 배치마다 withFolder 따로(화면 요청 끼어듦), UIDVALIDITY 배치마다 확인. fetchSummaries(≤200 UID)는 보이는 메일 flag만 갱신·사라진 UID 삭제.
+      - MailService.cacheStatus + GET /api/cache-status, 사이드바 아래 #cache-status (맞추는 중 계정별 폴더 진행, 실패 이유, "마지막 동기화 N분 전"), main.ts 5분마다 재맞추기.
+      - 전/후(켠 직후): 첫 화면 189→5.5초(켜 둔 뒤 1.4초), 사이드바 93→2.7초(0.4초), 2쪽 11.7→0.7초, 검색 12.4→0.4초. 남은 시간은 Gmail IMAP 왕복.
+      - 스크린샷 docs/ui-review/cache-status (commit 안 함). 가짜 서버 warm은 scratchpad fake-server의 WARM_MS·WARM_FAIL·AGO_MIN으로 흉내.
+
 ## 다음에 할 일 후보
 - 원격 쓰기 구현 (architecture §12.1 순서): scope별 tool 등록 → consent scope 선택 → apply_plan OTP → 원격 웹 UI 세션 → 5단계 발송.
 - 네이버 실제 정리: Mailfold-정리 폴더로 move하는 흐름을 지정 테스트 메일로 확인 (표시 제한 확인 포함).
