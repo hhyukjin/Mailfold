@@ -1771,14 +1771,20 @@ async function applyPreset(id) {
   }
   $("acct-servers").open = !p; // 직접 입력이면 서버 칸을 펼쳐 둠
   fillLogin();
-  if (!admin.touched.has("acct-id")) {
-    try {
-      $("acct-id").value = (await api(`/api/accounts/suggest-id?preset=${encodeURIComponent(id)}`)).id;
-    } catch {
-      /* 제안을 못 받으면 비워 둠 */
-    }
-  }
+  await suggestAccountId();
   invalidate();
+}
+
+// ID를 직접 고치지 않았으면 제안을 받아 채움. 같은 이메일로 지웠던 계정이 있으면 서버가 그 ID를 다시 제안합니다
+async function suggestAccountId() {
+  if (admin.editing || admin.touched.has("acct-id")) return;
+  const email = $("acct-email").value.trim();
+  const q = `preset=${encodeURIComponent(currentPreset())}${email ? `&email=${encodeURIComponent(email)}` : ""}`;
+  try {
+    $("acct-id").value = (await api(`/api/accounts/suggest-id?${q}`)).id;
+  } catch {
+    /* 제안을 못 받으면 그대로 둠 */
+  }
 }
 
 function fillLogin() {
@@ -1938,6 +1944,7 @@ function initAccountAdmin() {
   form.addEventListener("change", (e) => {
     const t = e.target;
     if (t instanceof HTMLInputElement && t.name === "preset") void applyPreset(t.value);
+    else if (t instanceof HTMLElement && t.id === "acct-email") void suggestAccountId().then(invalidate);
     else invalidate();
   });
   // 닫으면 비밀번호 칸을 비움 (다음에 열 때 남지 않게)

@@ -65,14 +65,20 @@ describe("AccountStore", () => {
     expect(() => new AccountStore(join(dir, "accounts.json"), sources()).list()).toThrow("읽지 못했습니다");
   });
 
-  it("ID 중복·지운 ID 재사용은 거부, 수정은 id·email을 바꾸지 않고 비밀번호는 다시 암호화, 꺼진 계정은 실행 목록에서 빠짐", async () => {
+  it("ID 중복·지운 ID를 다른 이메일로 쓰기는 거부, 수정은 id·email을 바꾸지 않고 비밀번호는 다시 암호화, 꺼진 계정은 실행 목록에서 빠짐", async () => {
     const store = new AccountStore(join(dir, "accounts.json"), sources());
     await store.add(daum());
     await store.add(daum("daum2"));
     await expect(store.add(daum())).rejects.toThrow("이미 있는 계정 ID");
     store.remove("daum2");
-    await expect(store.add(daum("daum2"))).rejects.toThrow("예전에 지운 계정의 ID");
+    await expect(store.add(daum("daum2", { email: "other@daum.net" }))).rejects.toThrow("예전에 지운 계정의 ID");
     expect(store.removedIds()).toEqual(["daum2"]);
+    // 같은 이메일(대소문자 무시)이면 같은 메일함이라 그 ID를 다시 씀: 기록이 지워짐
+    expect(store.removedIdFor("DAUM2@daum.net")).toBe("daum2");
+    await store.add(daum("daum2", { email: "Daum2@Daum.net" }));
+    expect(store.removedIds()).toEqual([]);
+    expect(store.removedIdFor("daum2@daum.net")).toBeUndefined();
+    store.remove("daum2");
 
     const before = store.get("daum1")!.password;
     await store.update("daum1", { password: "new-pass-9", alias: "다음 개인", disabled: true });

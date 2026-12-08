@@ -8,7 +8,8 @@
  *   2. macOS 키체인 (서비스 "Mailfold", 계정 "master-key") — Mac 기본값. `security` 명령으로 읽고 씀
  *   3. data/master.key 파일 (권한 600) — 키체인을 못 쓸 때만 (보호가 약함, 화면에 알림)
  * - 키를 잃으면 저장된 비밀번호는 되살릴 수 없습니다 (메일은 그대로, 비밀번호만 다시 넣으면 됨).
- * - 지운 계정의 ID는 removedIds에 남겨 다시 쓰지 않습니다 (메일 id·작업 기록이 다른 계정을 가리키지 않게).
+ * - 지운 계정의 ID는 removedIds에 남겨 다른 메일 계정에는 다시 쓰지 않습니다 (메일 id·작업 기록이 다른 계정을 가리키지 않게).
+ *   같은 이메일 주소로 다시 추가할 때만 그 ID를 다시 씁니다 (같은 메일함이라 옛 기록이 가리키는 곳도 같음).
  */
 import { spawn } from "node:child_process";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
@@ -171,6 +172,8 @@ const StoreFileSchema = z
     check: EncryptedSchema,
     accounts: z.array(StoredAccountSchema),
     removedIds: z.array(z.string()),
+    /** 지운 ID → 그 계정의 이메일 (같은 이메일로 다시 추가할 때만 ID 재사용 허용) */
+    removedEmails: z.record(z.string(), z.string()).optional(),
   })
   .strict();
 type StoreFile = z.infer<typeof StoreFileSchema>;
@@ -291,6 +294,18 @@ export class AccountStore {
       .map((a) => a.id);
   }
 
+  /** 지운 ID를 이 이메일로 다시 쓸 수 있는지 (지울 때 기록한 이메일과 같을 때만) */
+  canReuse(id: string, email: string): boolean {
+    const e = this.load()?.removedEmails?.[id];
+    return !!e && e.toLowerCase() === email.trim().toLowerCase();
+  }
+
+  /** 이 이메일로 지웠던 ID (다시 추가할 때 ID 제안용) */
+  removedIdFor(email: string): string | undefined {
+    const m = this.load()?.removedEmails ?? {};
+    return Object.keys(m).find((id) => m[id]!.toLowerCase() === email.trim().toLowerCase());
+  }
+
   removedIds(): string[] {
     return this.load()?.removedIds ?? [];
   }
@@ -320,13 +335,21 @@ export class AccountStore {
   async add(input: NewAccount): Promise<StoredAccount> {
     const existing = this.load();
     if (existing?.accounts.some((a) => a.id === input.id)) throw new AccountStoreError(`이미 있는 계정 ID입니다: ${input.id}`);
-    if (existing?.removedIds.includes(input.id)) throw new AccountStoreError(`예전에 지운 계정의 ID라 다시 쓸 수 없습니다: ${input.id}`);
+    const reuse = !!existing?.removedIds.includes(input.id);
+    if (reuse && !this.canReuse(input.id, input.email)) throw new AccountStoreError(`예전에 지운 계정의 ID라 다른 이메일에는 쓸 수 없습니다: ${input.id}`);
     const key = await this.masterKey(existing);
     const at = new Date(this.now()).toISOString();
     const { password, ...rest } = input;
     const stored = StoredAccountSchema.parse({ ...rest, password: encrypt(key, password, `account:${input.id}`), createdAt: at, updatedAt: at });
     const f: StoreFile = existing ?? { version: 1, keySource: this.keySourceKind(), check: encrypt(key, CHECK, "check"), accounts: [], removedIds: [] };
-    this.write({ ...f, accounts: [...f.accounts, stored] });
+    const removedEmails = { ...(f.removedEmails ?? {}) };
+    delete removedEmails[input.id];
+    this.write({
+      ...f,
+      accounts: [...f.accounts, stored],
+      removedIds: f.removedIds.filter((x) => x !== input.id),
+      ...(Object.keys(removedEmails).length ? { removedEmails } : { removedEmails: undefined }),
+    });
     return stored;
   }
 
@@ -355,8 +378,14 @@ export class AccountStore {
   /** 지우기: 계정(비밀번호 포함)을 빼고 ID는 다시 쓰지 않게 남깁니다 */
   remove(id: string): void {
     const f = this.load();
-    if (!f || !f.accounts.some((a) => a.id === id)) throw new AccountStoreError(`저장소에 없는 계정입니다: ${id}`);
-    this.write({ ...f, accounts: f.accounts.filter((a) => a.id !== id), removedIds: [...new Set([...f.removedIds, id])] });
+    const gone = f?.accounts.find((a) => a.id === id);
+    if (!f || !gone) throw new AccountStoreError(`저장소에 없는 계정입니다: ${id}`);
+    this.write({
+      ...f,
+      accounts: f.accounts.filter((a) => a.id !== id),
+      removedIds: [...new Set([...f.removedIds, id])],
+      removedEmails: { ...(f.removedEmails ?? {}), [id]: gone.email },
+    });
   }
 
   /** 파일 권한이 600보다 넓으면 경고 문구 */

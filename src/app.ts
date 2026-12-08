@@ -166,6 +166,7 @@ export async function createApp(opts: AppOptions = {}): Promise<App> {
 export function watchAccountStore(app: App, everyMs = 3000): () => void {
   let seen = app.configVersion();
   let busy = false;
+  let lastError = "";
   const timer = setInterval(() => {
     const v = app.configVersion();
     if (v === seen || busy) return;
@@ -174,10 +175,16 @@ export function watchAccountStore(app: App, everyMs = 3000): () => void {
       .reload()
       .then((r) => {
         seen = v;
+        lastError = "";
         const parts = [r.added.length ? `추가 ${r.added.join(", ")}` : "", r.removed.length ? `제외 ${r.removed.join(", ")}` : "", r.changed.length ? `변경 ${r.changed.join(", ")}` : ""].filter(Boolean);
         if (parts.length) console.error(`[mailfold] 계정 다시 읽음: ${parts.join(" · ")}`);
       })
-      .catch((e) => console.error(`[mailfold] 계정 저장소를 다시 읽지 못했습니다 (지금 계정 유지): ${e instanceof Error ? e.message : e}`))
+      .catch((e) => {
+        // 3초마다 다시 시도하지만, 같은 오류는 한 번만 적습니다 (터미널이 같은 줄로 가득 차지 않게)
+        const msg = e instanceof Error ? e.message : String(e);
+        if (msg !== lastError) console.error(`[mailfold] 계정 저장소를 다시 읽지 못했습니다 (지금 계정 유지, 고쳐지면 자동으로 다시 읽음): ${msg}`);
+        lastError = msg;
+      })
       .finally(() => (busy = false));
   }, everyMs);
   timer.unref?.();

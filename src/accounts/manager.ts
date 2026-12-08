@@ -123,8 +123,11 @@ export class AccountManager {
     };
   }
 
-  /** 새 계정 ID 제안: 프리셋 이름 + 가장 작은 빈 번호 (예: daum1). 지운 ID와 .env ID는 건너뜁니다. */
-  suggestId(preset: string): string {
+  /** 새 계정 ID 제안: 프리셋 이름 + 가장 작은 빈 번호 (예: daum1). 지운 ID(같은 이메일 제외)와 .env ID는 건너뜁니다. */
+  suggestId(preset: string, email?: string): string {
+    // 같은 이메일로 지웠던 계정이 있으면 그 ID를 다시 제안 (메일 목록·작업 기록이 이어짐)
+    const again = email ? this.store?.removedIdFor(email) : undefined;
+    if (again && !this.runtimeConfigs().some((c) => c.id === again)) return again;
     const used = this.usedIds();
     const prefix = idPrefixFor(preset);
     for (let n = 1; ; n++) if (!used.has(`${prefix}${n}`)) return `${prefix}${n}`;
@@ -171,8 +174,9 @@ export class AccountManager {
     return this.serial(async () => {
       const store = this.requireStore();
       const x = parse(AccountInputSchema, body);
-      if (this.usedIds().has(x.id)) {
-        const why = store.removedIds().includes(x.id) ? "예전에 지운 계정의 ID라 다시 쓸 수 없습니다" : "이미 있는 계정 ID입니다";
+      const reuse = store.removedIds().includes(x.id) && store.canReuse(x.id, x.email);
+      if (this.usedIds().has(x.id) && !reuse) {
+        const why = store.removedIds().includes(x.id) ? "예전에 다른 이메일 계정이 쓰던 ID라 다시 쓸 수 없습니다 (같은 이메일로 다시 추가할 때만 됩니다)" : "이미 있는 계정 ID입니다";
         throw validationError(`${why}: ${x.id}`, `제안: ${this.suggestId(x.preset)}`);
       }
       const preset = presetById(x.preset);

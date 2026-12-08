@@ -79,7 +79,7 @@ export function createApi(service: MailService, bulk: BulkService, settings: UiS
       ? {
           "/api/account-presets": () => ({ presets: accounts.presets() }),
           "/api/accounts/manage": () => accounts.list(),
-          "/api/accounts/suggest-id": (_b: unknown, url: URL) => ({ id: accounts.suggestId(url.searchParams.get("preset") ?? "custom") }),
+          "/api/accounts/suggest-id": (_b: unknown, url: URL) => ({ id: accounts.suggestId(url.searchParams.get("preset") ?? "custom", url.searchParams.get("email") ?? undefined) }),
         }
       : {}),
   };

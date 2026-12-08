@@ -149,7 +149,7 @@ describe("계정 관리 API", () => {
     expect(ids()).toEqual(["naver1", "mail1"]);
   });
 
-  it("삭제: ID를 똑같이 적어야 하고, 연결·cache·닉네임 설정을 지우며 ID는 다시 못 씀. audit은 그대로", async () => {
+  it("삭제: ID를 똑같이 적어야 하고, 연결·cache·닉네임 설정을 지우며 ID는 다른 이메일로는 다시 못 씀. audit은 그대로", async () => {
     await call("/api/accounts/add", newAccount());
     await app.service.warmCache(["mail1"]);
     const { DatabaseSync } = await import("node:sqlite");
@@ -171,11 +171,25 @@ describe("계정 관리 API", () => {
     expect(JSON.parse(readFileSync(join(root, "data", "ui-settings.json"), "utf8")).accounts.mail1).toBeUndefined();
     expect(readFileSync(join(root, "data", "audit.jsonl"), "utf8")).toBe('{"keep":true}\n');
     expect(count()).toBe(0);
-    const again = await call("/api/accounts/add", newAccount());
-    expect(again.body.error.message).toContain("예전에 지운 계정의 ID");
+    const other = await call("/api/accounts/add", newAccount({ email: "someone-else@test.example" }));
+    expect(other.status).toBe(400);
+    expect(other.body.error.message).toContain("다른 이메일 계정이 쓰던 ID");
 
     const events = readFileSync(join(root, "data", "account-events.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
     expect(events.map((e) => e.action)).toEqual(["add", "remove"]);
+  });
+
+  it("지운 계정을 같은 이메일로 다시 추가하면 같은 ID를 제안하고 쓸 수 있음 (cache는 새로 채움)", async () => {
+    await call("/api/accounts/add", newAccount());
+    await call("/api/accounts/remove", { id: "mail1", confirm: "mail1" });
+    expect((await call("/api/accounts/suggest-id?preset=custom")).body).toEqual({ id: "mail2" });
+    expect((await call("/api/accounts/suggest-id?preset=custom&email=ME%40test.example")).body).toEqual({ id: "mail1" });
+    const r = await call("/api/accounts/add", newAccount({ email: "ME@test.example" }));
+    expect(r.status).toBe(200);
+    expect(ids()).toEqual(["naver1", "mail1"]);
+    expect(store.removedIds()).toEqual([]);
+    const page = await app.service.search({ accounts: ["mail1"] }, { limit: 10 });
+    expect(page.items.length).toBe(2);
   });
 
   it("진행 중인 대량 작업이 있으면 지우거나 바꾸지 않음", async () => {
