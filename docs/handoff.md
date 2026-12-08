@@ -160,9 +160,10 @@
       - 구현: .detail sticky(top --stick-top) + overflow:auto, 높이는 fitDetail(창 맨 위 또는 지금 위치 ~ 화면 아래, 그리고 목록 칸 끝을 넘지 않음).
         원본 모양 iframe은 fitFrame이 내용 높이로 늘림(칸 안 스크롤 하나). 30,000px 넘으면 거기서 멈추고 안내 문구(그때만 iframe 안 스크롤).
         iframe 높이를 읽으려고 sandbox·CSP sandbox에 allow-same-origin 추가 (allow-scripts 없음 + default-src 'none' → 메일 스크립트는 못 돎, 테스트로 고정).
-      - 확인할 점(기본값): 목록이 화면보다 짧을 때 메일 칸은 목록 칸 끝까지만(DETAIL_GROWS_PAGE=false) → 화면 길이는 언제나 목록 끝. true면 화면 아래까지 쓰고 화면이 늘어남.
+      - 목록이 화면보다 짧을 때: 소유자 선택 B → DETAIL_GROWS_PAGE=true, 메일 칸은 선택 막대 아래~화면 아래, 목록보다 길면 화면이 그만큼 늘어남.
+        휠은 메일 칸 안 먼저, 끝에 닿으면 화면으로 이어짐(브라우저 기본 scroll chaining). false면 메일 칸은 목록 칸 끝까지만.
       - 선택 막대: 배경은 원래 불투명. 둘레 틈(상단 메뉴와 8px, 옆·아래, 둥근 모서리)을 box-shadow 페이지 배경색으로 덮음.
-      - 스크린샷 docs/ui-review/fix-d(한 덩어리 시도), fix-e(최종) (commit 안 함).
+      - 스크린샷 docs/ui-review/fix-d(한 덩어리 시도), fix-e(목록 끝까지), fix-e2(최종, 화면 아래까지) (commit 안 함).
 
 ## 다음에 할 일 후보
 - 원격 쓰기 구현 (architecture §12.1 순서): scope별 tool 등록 → consent scope 선택 → apply_plan OTP → 원격 웹 UI 세션 → 5단계 발송.

@@ -206,6 +206,7 @@ describe("웹 UI (로컬 모드)", () => {
     expect(css).not.toMatch(/\.mail-frame \{[^}]*(flex: 1|vh)/);
     expect(css).toContain("scroll-padding-top: var(--stick-top");
     expect(js).toContain("function fitDetail()");
+    expect(js).toContain("const DETAIL_GROWS_PAGE = true;"); // 목록이 짧아도 메일 칸은 화면 아래까지 (소유자 선택 B)
     expect(js).toContain("function fitFrame(frame)");
     expect(js).toMatch(/onload: \(e\) => \{\s*fitFrame\(e.currentTarget\)/);
     // 3-2. 선택 막대 둘레를 페이지 배경으로 덮어 목록이 비치지 않게 (막대 자체도 불투명 배경)

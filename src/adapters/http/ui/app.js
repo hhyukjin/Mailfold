@@ -129,10 +129,11 @@ function stickTop() {
 }
 /**
  * 목록이 화면보다 짧을 때(예: 쪽당 25통) 본문 창이 목록 칸보다 길어지면 어떻게 할지:
- * false(기본) = 본문 창을 목록 칸 끝까지만 쓰고 그 안에서 스크롤 → 화면 전체 길이는 언제나 목록 끝(쪽 넘김 줄)까지.
- * true = 본문 창은 화면 아래까지 쓰고, 목록보다 길면 그만큼 화면 전체가 길어져 스크롤.
+ * true(소유자 선택, 2026-12-08) = 본문 창은 선택 막대 아래부터 화면 아래까지 쓰고, 목록보다 길면 그만큼 화면 전체가 길어져 스크롤.
+ * false = 본문 창을 목록 칸 끝까지만 쓰고 그 안에서 스크롤 → 화면 전체 길이는 언제나 목록 끝(쪽 넘김 줄)까지.
+ * 어느 쪽이든 휠은 본문 창 안을 먼저 스크롤하고, 창 끝에 닿으면 화면 스크롤로 이어집니다 (브라우저 기본 동작).
  */
-const DETAIL_GROWS_PAGE = false;
+const DETAIL_GROWS_PAGE = true;
 function fitDetail() {
   const box = document.getElementById("detail");
   if (box.hidden || narrowView()) return void (box.style.maxHeight = "");
