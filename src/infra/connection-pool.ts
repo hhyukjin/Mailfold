@@ -58,6 +58,18 @@ export class ConnectionPool {
     return task;
   }
 
+  /**
+   * 한 계정의 연결만 닫습니다 (계정 삭제·설정 변경 때). 새 요청은 곧바로 새 연결 칸을 쓰고,
+   * 이미 줄 서 있던 작업이 끝난 뒤에 옛 연결을 닫습니다.
+   */
+  async close(accountId: string): Promise<void> {
+    const e = this.entries.get(accountId);
+    if (!e) return;
+    this.entries.delete(accountId);
+    await e.queue;
+    await this.dispose(e);
+  }
+
   async closeAll(): Promise<void> {
     this.closed = true;
     await Promise.allSettled([...this.entries.values()].map((e) => this.dispose(e)));

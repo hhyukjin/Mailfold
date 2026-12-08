@@ -28,6 +28,7 @@ const schemas = {
   planIds: z.object({ ids: z.array(z.string().min(1)).min(1).max(MAX_PLAN_MESSAGES), action: z.enum([...ACTIONS, "restore"]), destination: z.string().min(1).max(200).optional() }),
   apply: z.object({ planId: z.string().min(1), fingerprint: z.string().min(1) }),
   undo: z.object({ jobId: z.string().min(1) }),
+  accountRef: z.object({ id: z.string().min(1).max(20) }),
 };
 
 type Handler = (body: unknown, url: URL) => Promise<unknown> | unknown;
@@ -74,7 +75,13 @@ export function createApi(service: MailService, bulk: BulkService, settings: UiS
     "/api/jobs": () => ({ jobs: bulk.listJobs().map(presentJob) }),
     "/api/job": (_b, url) => presentJob(bulk.getJob(url.searchParams.get("id") ?? "")),
     "/api/ui-settings": () => settings.get(),
-    ...(accounts ? { "/api/account-presets": () => ({ presets: accounts.presets() }) } : {}),
+    ...(accounts
+      ? {
+          "/api/account-presets": () => ({ presets: accounts.presets() }),
+          "/api/accounts/manage": () => accounts.list(),
+          "/api/accounts/suggest-id": (_b: unknown, url: URL) => ({ id: accounts.suggestId(url.searchParams.get("preset") ?? "custom") }),
+        }
+      : {}),
   };
   const post: Record<string, Handler> = {
     "/api/search": (b) => {
@@ -115,7 +122,24 @@ export function createApi(service: MailService, bulk: BulkService, settings: UiS
       return presentJob(await bulk.undo(x.jobId));
     },
     // 계정 관리 (도구 > 계정 관리). 연결 테스트는 읽기만 하고 아무것도 저장하지 않습니다.
-    ...(accounts ? { "/api/accounts/test": (b: unknown) => accounts.test(b) } : {}),
+    ...(accounts
+      ? {
+          "/api/accounts/test": (b: unknown) => accounts.test(b),
+          "/api/accounts/add": (b: unknown) => accounts.add(b),
+          "/api/accounts/update": (b: unknown) => {
+            const x = parse(schemas.accountRef.passthrough(), b);
+            const { id, ...rest } = x;
+            return accounts.update(id, rest);
+          },
+          "/api/accounts/remove": async (b: unknown) => {
+            const x = parse(schemas.accountRef.extend({ confirm: z.string() }), b);
+            if (x.confirm !== x.id) throw validationError("지울 계정 ID를 똑같이 적어 주세요.");
+            const r = await accounts.remove(x.id);
+            await settings.forget(x.id); // 그 계정의 닉네임·색 설정도 지움
+            return r;
+          },
+        }
+      : {}),
   };
 
   /** 처리했으면 true. /api/로 시작하지 않으면 false. */

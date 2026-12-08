@@ -111,6 +111,25 @@ export class UiSettings {
     };
   }
 
+  /** 지운 계정의 닉네임·색을 뺍니다 (없으면 아무것도 안 함) */
+  async forget(id: string): Promise<void> {
+    await this.load();
+    if (!this.stored.accounts[id]) return;
+    const next: Stored = { accounts: structuredClone(this.stored.accounts) };
+    delete next.accounts[id];
+    await this.save(next);
+  }
+
+  private async save(next: Stored) {
+    if (this.path) {
+      await mkdir(dirname(this.path), { recursive: true });
+      const tmp = `${this.path}.${process.pid}.tmp`;
+      await writeFile(tmp, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
+      await rename(tmp, this.path);
+    }
+    this.stored = next;
+  }
+
   /** 바꿀 계정만 보냅니다. null이면 기본값으로 되돌립니다. */
   async update(body: unknown) {
     await this.load();
@@ -128,13 +147,7 @@ export class UiSettings {
       if (Object.keys(cur).length) next.accounts[id] = cur;
       else delete next.accounts[id];
     }
-    if (this.path) {
-      await mkdir(dirname(this.path), { recursive: true });
-      const tmp = `${this.path}.${process.pid}.tmp`;
-      await writeFile(tmp, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
-      await rename(tmp, this.path);
-    }
-    this.stored = next;
+    await this.save(next);
     return this.get();
   }
 }

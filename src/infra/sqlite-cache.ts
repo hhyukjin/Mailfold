@@ -136,6 +136,14 @@ export class SqliteSummaryCache implements SummaryCache {
     return out;
   }
 
+  /** 계정을 지울 때 그 계정의 header cache를 모두 지웁니다 (메일 서버의 메일은 그대로). */
+  deleteAccount(account: string): void {
+    this.tx(() => {
+      this.db.prepare("DELETE FROM messages WHERE account = ?").run(account);
+      this.db.prepare("DELETE FROM folders WHERE account = ?").run(account);
+    });
+  }
+
   close(): void {
     if (this.db.isOpen) this.db.close();
   }

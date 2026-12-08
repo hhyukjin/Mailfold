@@ -2,9 +2,11 @@
  * 실행용 조립(composition root): 설정 → 연결 풀 → provider → MailService.
  * adapter(stdio, http, bench)는 이 함수로 서비스를 만들어 씁니다.
  */
+import { appendFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { AccountManager, type AccountManagerOptions } from "./accounts/manager.js";
+import { AccountManager, type AccountEvent, type AccountManagerOptions } from "./accounts/manager.js";
+import type { AccountConfig } from "./config/accounts.js";
 import type { ConfigSource } from "./config/source.js";
 import { FileConfigSource } from "./config/source.js";
 import { BulkService, MemoryAuditLog } from "./core/bulk.js";
@@ -61,33 +63,92 @@ export interface AppOptions {
   accounts?: AccountManagerOptions;
 }
 
+export interface ReloadResult {
+  added: string[];
+  removed: string[];
+  changed: string[];
+}
+
 export interface App {
   service: MailService;
   bulk: BulkService;
   pool: ConnectionPool;
   accounts: AccountManager;
+  /**
+   * 설정(.env, config/accounts.json, 계정 저장소)을 다시 읽어 계정을 바꿉니다. 재시작이 필요 없습니다.
+   * 바뀌지 않은 계정의 연결·cache는 그대로 두고, 빠지거나 바뀐 계정의 연결만 닫습니다.
+   * purge: 지운 계정 ID (header cache도 지움).
+   */
+  reload(opts?: { purge?: string[] }): Promise<ReloadResult>;
+  /** 설정 파일이 바뀌었는지 보는 값 (stdio MCP가 다른 프로세스의 변경을 알아차릴 때) */
+  configVersion(): number;
   close(): Promise<void>;
 }
 
 export async function createApp(opts: AppOptions = {}): Promise<App> {
   const store = opts.accountStore === false ? undefined : (opts.accountStore ?? (opts.source ? undefined : defaultAccountStore()));
   const source = opts.source ?? new FileConfigSource({ rootDir: defaultRoot(), ...(store ? { store } : {}) });
-  const configs = await source.loadAccounts();
+  let configs = await source.loadAccounts();
   const pool = new ConnectionPool(opts.pool);
   const cachePath = opts.cachePath ?? defaultCachePath();
   const cache = cachePath ? new SqliteSummaryCache(cachePath) : undefined;
-  const providers = configs.map((a) => new ImapProvider(a, pool, { ...opts.provider, ...(cache ? { cache } : {}) }));
+  const makeProvider = (a: AccountConfig) => new ImapProvider(a, pool, { ...opts.provider, ...(cache ? { cache } : {}) });
+  const providers = configs.map(makeProvider);
   const auditPath = opts.auditPath ?? defaultAuditPath();
   // 단건(update_messages)과 대량(apply) 기록을 한 곳에 남겨, 어느 쪽 jobId든 undo_job으로 되돌립니다.
   const audit = auditPath ? new JsonlAuditLog(auditPath) : new MemoryAuditLog();
   const service = new MailService(providers, { ...opts.service, audit });
   const bulk = new BulkService(service, { audit });
-  const accounts = new AccountManager(store, opts.accounts);
+  const eventsPath = auditPath ? resolve(dirname(auditPath), "account-events.jsonl") : undefined;
+  const events = (e: AccountEvent) => {
+    if (eventsPath) appendFileSync(eventsPath, `${JSON.stringify(e)}\n`, { encoding: "utf8", mode: 0o600 });
+  };
+
+  let chain: Promise<unknown> = Promise.resolve();
+  const reload = (ro: { purge?: string[] } = {}): Promise<ReloadResult> => {
+    const run = async (): Promise<ReloadResult> => {
+      const next = await source.loadAccounts();
+      const prev = new Map(configs.map((c) => [c.id, c]));
+      const current = new Map(service.listAccounts().map((a) => [a.id, service.provider(a.id)!]));
+      const result: ReloadResult = { added: [], removed: [], changed: [] };
+      const nextProviders = next.map((c) => {
+        const old = prev.get(c.id);
+        if (!old) result.added.push(c.id);
+        else if (JSON.stringify(old) === JSON.stringify(c)) return current.get(c.id)!;
+        else result.changed.push(c.id);
+        return makeProvider(c);
+      });
+      const nextIds = new Set(next.map((c) => c.id));
+      result.removed = configs.filter((c) => !nextIds.has(c.id)).map((c) => c.id);
+      const dropped = service.replaceProviders(nextProviders);
+      configs = next;
+      await Promise.allSettled(dropped.map((p) => pool.close(p.account.id)));
+      for (const id of ro.purge ?? []) if (!nextIds.has(id)) cache?.deleteAccount(id);
+      const warm = [...result.added, ...result.changed];
+      if (warm.length) void service.warmCache(warm).catch(() => undefined);
+      return result;
+    };
+    const p = chain.then(run, run);
+    chain = p.catch(() => undefined);
+    return p;
+  };
+
+  const accounts = new AccountManager(store, {
+    ...opts.accounts,
+    runtime: {
+      configs: () => configs,
+      reload,
+      jobsRunning: () => bulk.listJobs().some((j) => j.status === "running"),
+      event: events,
+    },
+  });
   return {
     service,
     bulk,
     pool,
     accounts,
+    reload,
+    configVersion: () => source.version?.() ?? 0,
     async close() {
       await service.close();
       await pool.closeAll();

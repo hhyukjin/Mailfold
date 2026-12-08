@@ -490,6 +490,20 @@ export class MailService {
     return this.providers.get(accountId);
   }
 
+  /**
+   * 계정 목록을 바꿉니다 (재시작 없이 계정 추가·삭제·설정 변경 반영, docs/design-accounts.md §7).
+   * next의 순서가 새 계정 순서입니다. 같은 provider 객체는 그대로 두고, 빠지거나 바뀐 provider를 돌려줍니다
+   * (연결을 닫는 일은 부르는 쪽이 합니다).
+   */
+  replaceProviders(next: MailProvider[]): MailProvider[] {
+    const keep = new Set(next);
+    const dropped = [...this.providers.values()].filter((p) => !keep.has(p));
+    for (const p of dropped) this.warmStates.delete(p.account.id);
+    this.providers.clear();
+    for (const p of next) this.providers.set(p.account.id, p);
+    return dropped;
+  }
+
   async close(): Promise<void> {
     await Promise.allSettled([...this.providers.values()].map((p) => p.close()));
   }
