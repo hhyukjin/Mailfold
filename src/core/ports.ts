@@ -14,6 +14,8 @@ export interface SummaryOptions {
 export interface DetailOptions {
   maxChars: number;
   includeHeaders?: boolean;
+  /** 웹 UI 원본 모양 보기용: 원래 HTML과 cid 이미지도 돌려줍니다. MCP는 쓰지 않습니다 (글자 본문은 그대로). */
+  withHtml?: boolean;
 }
 
 export interface MailProvider {

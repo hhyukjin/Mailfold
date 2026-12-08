@@ -204,13 +204,14 @@ export class MailService {
     return { total, items, nextCursor, partial, notes };
   }
 
-  async getMessage(id: string, opts: { maxChars?: number; includeHeaders?: boolean } = {}): Promise<MessageDetail> {
+  async getMessage(id: string, opts: { maxChars?: number; includeHeaders?: boolean; withHtml?: boolean } = {}): Promise<MessageDetail> {
     const ref = decodeMessageRef(id);
     const provider = this.providers.get(ref.account);
     if (!provider) throw notFoundError(`메일 id의 계정(${ref.account})이 없습니다.`);
     return provider.fetchDetail(ref.mailbox, ref.uidValidity, ref.uid, {
       maxChars: clamp(opts.maxChars ?? 4000, 200, 20_000),
       includeHeaders: opts.includeHeaders,
+      ...(opts.withHtml ? { withHtml: true } : {}),
     });
   }
 

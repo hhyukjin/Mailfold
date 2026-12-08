@@ -59,6 +59,15 @@ export interface MessageDetail extends MessageSummary {
   attachments: Attachment[];
   listUnsubscribe?: string;
   headers?: Record<string, string>;
+  /** withHtml을 요청했을 때만: 원래 HTML 본문(정리 전, 웹 UI가 정리해서 씀)과 본문에 박힌(cid) 이미지 */
+  html?: string;
+  inlineImages?: InlineImage[];
+}
+
+export interface InlineImage {
+  cid: string;
+  contentType: string;
+  content: Buffer;
 }
 
 export interface FolderWithCounts extends FolderInfo {

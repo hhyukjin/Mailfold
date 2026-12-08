@@ -3,6 +3,7 @@
  * 검색 의미는 IMAP SEARCH와 같게 흉내 냅니다 (부분 문자열, 날짜만 비교 등).
  */
 import { encodeMessageRef } from "../../src/core/message-ref.js";
+import { parseMessageSource } from "../../src/providers/imap-provider.js";
 import { MailfoldError, notFoundError, uidValidityChangedError, validationError } from "../../src/core/errors.js";
 import type { Filter } from "../../src/core/filter.js";
 import type { CreateFolderResult, DetailOptions, FlagChange, FlagResult, MailProvider, MoveResult } from "../../src/core/ports.js";
@@ -18,6 +19,8 @@ export interface MemMessage {
   unread?: boolean;
   flagged?: boolean;
   body?: string;
+  /** 있으면 메일 원문(RFC 822)으로 보고 IMAP과 같은 parser로 본문을 만듭니다 (HTML·cid·문자 집합 시험용). */
+  source?: string | Buffer;
   gmailMessageId?: string;
   /** Gmail만: X-GM-LABELS (예: "\\Important") */
   labels?: string[];
@@ -74,6 +77,7 @@ export class MemoryProvider implements MailProvider {
     if ((f.uidValidity ?? "1") !== uidValidity) throw uidValidityChangedError(this.account.id, folder);
     const m = f.messages.find((x) => x.uid === uid);
     if (!m) throw notFoundError("메일을 찾을 수 없습니다.");
+    if (m.source !== undefined) return { ...this.summary(folder, uidValidity, m), ...(await parseMessageSource(m.source, opts)) };
     const text = m.body ?? "";
     return {
       ...this.summary(folder, uidValidity, m),

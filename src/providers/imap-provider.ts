@@ -199,32 +199,7 @@ export class ImapProvider implements MailProvider {
       );
       if (!m || !m.source) throw notFoundError(`[${this.config.id}] 메일을 찾을 수 없습니다 (이미 옮겨졌거나 지워졌을 수 있습니다).`, "다시 검색해 주세요.");
       const summary = this.toSummary(folder, current, toRow(m));
-      const parsed = await simpleParser(m.source, { skipImageLinks: true, skipTextToHtml: true });
-      const rawText = (parsed.text ?? htmlToText(typeof parsed.html === "string" ? parsed.html : "")).trim();
-      const truncated = rawText.length > opts.maxChars;
-      const listUnsub = parsed.headers.get("list-unsubscribe");
-      return {
-        ...summary,
-        to: addresses(parsed.to),
-        cc: addresses(parsed.cc),
-        text: truncated ? rawText.slice(0, opts.maxChars) : rawText,
-        truncated,
-        attachments: parsed.attachments.map((a) => ({
-          filename: a.filename ?? "(이름 없음)",
-          size: a.size,
-          contentType: a.contentType,
-        })),
-        ...(listUnsub ? { listUnsubscribe: headerText(listUnsub) } : {}),
-        ...(opts.includeHeaders
-          ? {
-              headers: Object.fromEntries(
-                [...parsed.headers.entries()]
-                  .filter(([k]) => !/^(received|dkim-signature|arc-|x-google-smtp-source|authentication-results)/i.test(k))
-                  .map(([k, v]) => [k, headerText(v).slice(0, 500)]),
-              ),
-            }
-          : {}),
-      };
+      return { ...summary, ...(await parseMessageSource(m.source, opts)) };
     });
   }
 
@@ -444,6 +419,52 @@ function headerText(v: unknown): string {
     return JSON.stringify(o);
   }
   return String(v ?? "");
+}
+
+/** 본문에 박힌(cid) 이미지로 보여 줄 최대 크기 (한 장). 더 크면 웹 UI에 보이지 않습니다. */
+export const MAX_INLINE_IMAGE_BYTES = 2_000_000;
+const INLINE_TYPES = /^image\/(png|jpe?g|gif|webp|bmp)$/i;
+
+/**
+ * 메일 원문(RFC 822) → 본문 정보. 글자 본문(text)은 MCP와 웹 UI가 같이 씁니다.
+ * opts.withHtml이면 원래 HTML과 cid 이미지도 붙입니다 (웹 UI 원본 모양 보기 전용, 정리는 웹 UI 쪽에서).
+ * 문자 집합(EUC-KR, ks_c_5601-1987 등)은 mailparser가 iconv-lite로 풉니다.
+ */
+export async function parseMessageSource(source: Buffer | string, opts: DetailOptions): Promise<Omit<MessageDetail, keyof MessageSummary>> {
+  const parsed = await simpleParser(source, { skipImageLinks: true, skipTextToHtml: true });
+  const rawText = (parsed.text ?? htmlToText(typeof parsed.html === "string" ? parsed.html : "")).trim();
+  const truncated = rawText.length > opts.maxChars;
+  const listUnsub = parsed.headers.get("list-unsubscribe");
+  const html = typeof parsed.html === "string" && parsed.html.trim() ? parsed.html : undefined;
+  return {
+    to: addresses(parsed.to),
+    cc: addresses(parsed.cc),
+    text: truncated ? rawText.slice(0, opts.maxChars) : rawText,
+    truncated,
+    attachments: parsed.attachments.map((a) => ({
+      filename: a.filename ?? "(이름 없음)",
+      size: a.size,
+      contentType: a.contentType,
+    })),
+    ...(listUnsub ? { listUnsubscribe: headerText(listUnsub) } : {}),
+    ...(opts.includeHeaders
+      ? {
+          headers: Object.fromEntries(
+            [...parsed.headers.entries()]
+              .filter(([k]) => !/^(received|dkim-signature|arc-|x-google-smtp-source|authentication-results)/i.test(k))
+              .map(([k, v]) => [k, headerText(v).slice(0, 500)]),
+          ),
+        }
+      : {}),
+    ...(opts.withHtml
+      ? {
+          ...(html ? { html } : {}),
+          inlineImages: parsed.attachments
+            .filter((a) => a.contentId && INLINE_TYPES.test(a.contentType) && a.size <= MAX_INLINE_IMAGE_BYTES)
+            .map((a) => ({ cid: a.contentId!.replace(/^<|>$/g, ""), contentType: a.contentType.toLowerCase(), content: a.content })),
+        }
+      : {}),
+  };
 }
 
 /** 아주 단순한 HTML → 텍스트 (text/plain이 없는 메일용) */
