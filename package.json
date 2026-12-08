@@ -22,6 +22,7 @@
     "auth:setup": "tsx scripts/auth-setup.ts"
   },
   "dependencies": {
+    "@fontsource/ibm-plex-sans-kr": "^5.3.1",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "express": "^5.3.0",
     "imapflow": "^2.12.2",

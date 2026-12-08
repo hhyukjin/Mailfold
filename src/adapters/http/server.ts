@@ -10,6 +10,8 @@
  * 웹 UI(/ui)와 그 API(/api/...)는 로컬 모드에서만 켭니다. 원격 모드에는 아예 없습니다 (인증 없는 UI가 인터넷에 열리지 않게).
  */
 import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import express, { type NextFunction, type Request, type Response } from "express";
@@ -20,6 +22,7 @@ import { BulkService } from "../../core/bulk.js";
 import type { MailService } from "../../core/mail-service.js";
 import { createMcpServer } from "../mcp/server.js";
 import { createApi } from "./api.js";
+import { UiSettings } from "./ui-settings.js";
 import { SUPPORTED_SCOPES, type MailfoldOAuthProvider } from "./auth/provider.js";
 
 export interface RemoteAuthOptions {
@@ -41,6 +44,8 @@ export interface HttpOptions {
   bulk?: BulkService;
   /** 로컬 모드에서 웹 UI(/ui, /api)를 켤지 (기본 true). 원격 모드에서는 항상 꺼집니다. */
   ui?: boolean;
+  /** 웹 UI 계정 닉네임·색 저장 파일 (보통 data/ui-settings.json). 없으면 메모리에만 둡니다. */
+  uiSettingsPath?: string;
 }
 
 const UI_DIR = fileURLToPath(new URL("./ui/", import.meta.url));
@@ -49,7 +54,31 @@ const UI_FILES: Record<string, { file: string; type: string }> = {
   "/ui/": { file: "index.html", type: "text/html; charset=utf-8" },
   "/ui/app.js": { file: "app.js", type: "text/javascript; charset=utf-8" },
   "/ui/app.css": { file: "app.css", type: "text/css; charset=utf-8" },
+  "/ui/theme.js": { file: "theme.js", type: "text/javascript; charset=utf-8" },
 };
+
+/**
+ * 글꼴: IBM Plex Sans KR 400/500/600 (@fontsource 패키지, SIL OFL 1.1). CDN 없이 이 server가 직접 줍니다.
+ * /ui/fonts.css = 패키지의 400·500·600 CSS를 합쳐 경로만 /ui/fonts/로 바꾼 것 (woff2만, 글자 범위별로 필요한 파일만 받음).
+ */
+const FONT_PKG = "@fontsource/ibm-plex-sans-kr";
+const FONT_WEIGHTS = [400, 500, 600];
+const FONT_FILE = /^ibm-plex-sans-kr-[a-z0-9-]+-(400|500|600)-normal\.woff2$/;
+let fontDir: string | undefined;
+let fontCss: string | undefined;
+async function fontsCss(): Promise<string> {
+  if (fontCss) return fontCss;
+  const req = createRequire(import.meta.url);
+  const parts: string[] = [];
+  for (const w of FONT_WEIGHTS) {
+    const file = req.resolve(`${FONT_PKG}/${w}.css`);
+    fontDir = `${dirname(file)}/files/`;
+    const css = await readFile(file, "utf8");
+    parts.push(css.replace(/url\(\.\/files\/([^)]+\.woff2)\) format\('woff2'\)(, url\([^)]+\) format\('woff'\))?/g, "url(fonts/$1) format('woff2')"));
+  }
+  fontCss = parts.join("\n");
+  return fontCss;
+}
 const UI_HEADERS = {
   "content-security-policy": "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
   "x-content-type-options": "nosniff",
@@ -62,7 +91,7 @@ export function createHttpServer(service: MailService, options: HttpOptions = {}
   if (opts.auth) return createServer(remoteApp(service, opts, opts.auth));
   const path = opts.path ?? "/mcp";
   const maxBody = opts.maxBodyBytes ?? 1_000_000;
-  const api = opts.ui === false ? undefined : createApi(service, opts.bulk);
+  const api = opts.ui === false ? undefined : createApi(service, opts.bulk, new UiSettings(() => service.listAccounts(), opts.uiSettingsPath));
 
   return createServer(async (req, res) => {
     try {
@@ -80,6 +109,19 @@ export function createHttpServer(service: MailService, options: HttpOptions = {}
         if (ui && req.method === "GET") {
           res.writeHead(200, { "content-type": ui.type, ...UI_HEADERS });
           return void res.end(await readFile(UI_DIR + ui.file));
+        }
+        if (req.method === "GET" && url.pathname === "/ui/fonts.css") {
+          res.writeHead(200, { "content-type": "text/css; charset=utf-8", ...UI_HEADERS, "cache-control": "max-age=86400" });
+          return void res.end(await fontsCss());
+        }
+        if (req.method === "GET" && url.pathname.startsWith("/ui/fonts/")) {
+          const name = url.pathname.slice("/ui/fonts/".length);
+          if (!FONT_FILE.test(name)) return send(res, 404, { error: "not found" });
+          await fontsCss();
+          const body = await readFile(fontDir + name).catch(() => undefined);
+          if (!body) return send(res, 404, { error: "not found" });
+          res.writeHead(200, { "content-type": "font/woff2", "x-content-type-options": "nosniff", "cache-control": "max-age=31536000, immutable" });
+          return void res.end(body);
         }
         const sameOrigin = !!origin && allowed.some((h) => origin === `http://${h}`);
         if (await api(req, res, url, () => readJson(req, maxBody), sameOrigin)) return;
