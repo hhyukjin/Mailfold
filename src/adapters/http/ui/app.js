@@ -116,22 +116,30 @@ function unlockScroll() {
 }
 
 /**
- * 본문 창: 따로 스크롤하는 칸이 아니라 제목·보낸 사람·버튼·본문이 한 덩어리로 페이지와 함께 스크롤됩니다.
- * 넓은 화면(좌우 분할)에서는 메일을 열 때 본문 창의 맨 위를 지금 보이는 곳(선택 막대 바로 아래)에 놓습니다.
- * 그래서 목록 아래쪽 메일을 열어도 제목부터 보이고, 본문이 목록보다 길면 페이지가 그만큼 길어져 끝까지 내려갈 수 있습니다.
- * 좁은 화면에서는 목록 아래에 놓이고 그 위치로 스크롤합니다.
+ * 좌우 분할(넓은 화면): 왼쪽 목록은 페이지와 함께 스크롤하고(페이지 끝 = 목록 끝의 쪽 넘김·통수 선택),
+ * 오른쪽 본문 창은 선택 막대 아래에 붙어(sticky) 화면 아래까지 차지하며 제 안에서 따로 스크롤합니다.
+ * 본문 창 안에서는 제목·보낸 사람·버튼·본문이 한 덩어리로 같이 스크롤되고, 본문(iframe)만 따로 스크롤하지 않습니다.
+ * 붙는 위치(--stick-top)는 선택 막대의 실제 높이, 높이는 "창 맨 위(붙기 전이면 지금 위치)부터 화면 아래까지".
+ * 좁은 화면에서는 목록 아래에 놓이고 높이 제한 없이 페이지와 함께 스크롤합니다.
  */
 const TOP_BAR = 48;
 const narrowView = () => matchMedia("(max-width: 1100px)").matches;
 function stickTop() {
   return TOP_BAR + 8 + document.getElementById("bulkbar").offsetHeight + 8;
 }
-function placeDetail() {
+/**
+ * 목록이 화면보다 짧을 때(예: 쪽당 25통) 본문 창이 목록 칸보다 길어지면 어떻게 할지:
+ * false(기본) = 본문 창을 목록 칸 끝까지만 쓰고 그 안에서 스크롤 → 화면 전체 길이는 언제나 목록 끝(쪽 넘김 줄)까지.
+ * true = 본문 창은 화면 아래까지 쓰고, 목록보다 길면 그만큼 화면 전체가 길어져 스크롤.
+ */
+const DETAIL_GROWS_PAGE = false;
+function fitDetail() {
   const box = document.getElementById("detail");
-  box.style.marginTop = "";
-  if (box.hidden || narrowView()) return;
-  const off = stickTop() - box.parentElement.getBoundingClientRect().top;
-  if (off > 0) box.style.marginTop = `${Math.round(off)}px`;
+  if (box.hidden || narrowView()) return void (box.style.maxHeight = "");
+  const top = Math.max(box.getBoundingClientRect().top, stickTop());
+  let bottom = innerHeight - 12;
+  if (!DETAIL_GROWS_PAGE) bottom = Math.min(bottom, box.previousElementSibling.getBoundingClientRect().bottom);
+  box.style.maxHeight = `${Math.max(240, Math.floor(bottom - top))}px`;
 }
 
 /**
@@ -247,16 +255,19 @@ function watchLayout() {
   const bar = document.getElementById("bulkbar");
   const sync = () => {
     root.style.setProperty("--stick-top", `${stickTop()}px`);
+    fitDetail();
   };
   new ResizeObserver(sync).observe(bar);
+  new ResizeObserver(() => fitDetail()).observe(document.querySelector(".list-col")); // 쪽 바뀜·통수 바뀜 → 목록 길이
+  let frame = 0;
+  addEventListener("scroll", () => (frame ||= requestAnimationFrame(() => ((frame = 0), fitDetail()))), { passive: true });
   // 창 너비가 바뀌면 본문 줄바꿈이 달라지므로 iframe 높이를 다시 잼
   let width = innerWidth;
-  let frame = 0;
   addEventListener("resize", () => {
     sync();
-    if (innerWidth === width || frame) return;
+    if (innerWidth === width) return;
     width = innerWidth;
-    frame = requestAnimationFrame(() => ((frame = 0), fitFrames(), narrowView() && (document.getElementById("detail").style.marginTop = "")));
+    requestAnimationFrame(fitFrames);
   });
   sync();
 }
@@ -1100,7 +1111,7 @@ function closeDetail() {
   list.openId = undefined;
   const box = document.getElementById("detail");
   box.hidden = true;
-  box.style.marginTop = "";
+  box.style.maxHeight = "";
   for (const r of document.querySelectorAll("#results li.opened")) r.classList.remove("opened");
 }
 
@@ -1113,8 +1124,8 @@ async function openMessage(id, { quiet = false } = {}) {
   if (!quiet) put(box, el("p", { class: "muted" }, "불러오는 중…"));
   // 좁은 화면에서는 본문이 목록 아래에 있으므로 그 위치로 (선택 막대 밑, html scroll-padding-top)
   const bringIntoView = () => !quiet && narrowView() && box.scrollIntoView({ block: "start" });
-  if (!quiet) placeDetail(); // 넓은 화면: 지금 보이는 곳 맨 위에 제목부터
   bringIntoView();
+  fitDetail();
   try {
     const m = await api(`/api/message?id=${encodeURIComponent(id)}`);
     if (list.openId !== id) return;
@@ -1144,7 +1155,11 @@ async function openMessage(id, { quiet = false } = {}) {
       m.attachments?.length ? el("div", { class: "muted" }, `첨부: ${m.attachments.map((a) => `${a.filename} (${fmtBytes(a.size)})`).join(", ")}`) : null,
       bodyView(m, box),
     );
-    if (!quiet) bringIntoView(); // 불러오기 전에는 본문이 짧아 끝까지 못 내려갔을 수 있음
+    if (!quiet) {
+      box.scrollTop = 0; // 새 메일은 제목부터
+      bringIntoView(); // 불러오기 전에는 본문이 짧아 끝까지 못 내려갔을 수 있음
+    }
+    fitDetail();
   } catch (e) {
     put(box, el("p", { class: "warn" }, `본문을 불러오지 못했습니다. ${e.message} 목록에서 다시 눌러 보세요.`));
   }
