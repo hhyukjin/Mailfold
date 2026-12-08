@@ -21,8 +21,6 @@ const REASONS = {
 };
 const STATUS = { running: "실행 중", done: "완료", partial: "일부 실패", failed: "실패" };
 const ROLE_LABELS = { inbox: "받은편지함", sent: "보낸편지함", drafts: "임시보관함", trash: "휴지통", junk: "스팸", archive: "보관함", all: "전체보관함", flagged: "별표", important: "중요" };
-/** 계정 구분 점 색 (계정 순서대로). 외형 개편(B)에서 바뀔 수 있습니다. */
-const ACCOUNT_COLORS = 6;
 /** 네이버는 IMAP에 폴더마다 최신 5,000통만 보입니다 (docs/architecture.md §6.3). */
 const IMAP_VISIBLE_LIMIT = 5000;
 const PAGE_SIZES = [25, 50, 100];
@@ -48,7 +46,8 @@ const KEYS = [
   ["?", "이 도움말"],
 ];
 
-const state = { accounts: [], folders: {}, open: new Set(), partial: [], foldersLoaded: false, stale: false, sideCollapsed: false };
+const THEME_KEY = "mailfold.theme";
+const state = { accounts: [], display: {}, palette: [], folders: {}, open: new Set(), partial: [], foldersLoaded: false, stale: false, sideCollapsed: false };
 
 // ───────────── 도우미 ─────────────
 
@@ -128,8 +127,10 @@ const fmtNum = (n) => (n ?? 0).toLocaleString("ko-KR");
 const fromText = (f) => (f.name ? `${f.name} <${f.address}>` : f.address);
 const fromName = (f) => f.name || f.address;
 const accountInfo = (id) => state.accounts.find((a) => a.id === id) ?? { id };
-const accountName = (id) => accountInfo(id).alias || id;
-const accountColor = (id) => `acct-c${Math.max(0, state.accounts.findIndex((a) => a.id === id)) % ACCOUNT_COLORS}`;
+/** 계정 닉네임 (도구 > 계정 표시 설정, 기본값은 별칭 → 표시 이름 → ID) */
+const accountName = (id) => state.display[id]?.nickname || accountInfo(id).alias || id;
+/** 계정 색 class: --acct 변수를 정합니다 (app.css의 .acct-<팔레트 id>). */
+const accountColor = (id) => `acct-${state.display[id]?.color ?? "none"}`;
 const isNaver = (id) => accountInfo(id).provider === "naver";
 const isTyping = (t) => t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
 
@@ -198,12 +199,12 @@ function naverNote(accountId, f) {
   return null;
 }
 
-function sideItem({ account, folder, label, sub, f, extraClass = "", dot }) {
+function sideItem({ account, folder, label, sub, tip, f, extraClass = "", dot }) {
   const current = view.account === account && view.folder === folder;
   return el(
     "button",
-    { class: `side-item ${extraClass}`, "aria-current": current ? "true" : null, title: sub ?? label, onclick: () => go({ account, folder }) },
-    dot ? el("span", { class: `acct-dot ${accountColor(account)}`, "aria-hidden": "true" }) : null,
+    { class: `side-item ${extraClass}${dot ? ` acct ${accountColor(account)}` : ""}`, "aria-current": current ? "true" : null, title: tip ?? sub ?? label, onclick: () => go({ account, folder }) },
+    dot ? el("span", { class: "band", "aria-hidden": "true" }) : null,
     el("span", { class: "side-label" }, label, sub ? el("small", {}, sub) : null),
     counts(f),
   );
@@ -221,9 +222,9 @@ function sideMini({ account, label, f }) {
   const spoken = `${label} 받은편지함${f?.messages !== undefined ? `, 안 읽음 ${fmtNum(f.unseen)}통, 전체 ${fmtNum(f.messages)}통` : ""}`;
   return el(
     "button",
-    { class: "side-mini", "aria-current": current ? "true" : null, "aria-label": spoken, title: spoken, onclick: () => go({ account, folder: "INBOX" }) },
-    el("span", { class: "mini-name" }, account ? el("span", { class: `acct-dot ${accountColor(account)}`, "aria-hidden": "true" }) : null, label),
-    counts(f),
+    { class: `side-mini${account ? ` acct ${accountColor(account)}` : " all"}`, "aria-current": current ? "true" : null, "aria-label": spoken, title: spoken, onclick: () => go({ account, folder: "INBOX" }) },
+    account ? el("span", { class: "band", "aria-hidden": "true" }) : null,
+    el("span", { class: "mini-body" }, el("span", { class: "mini-name" }, label), el("span", { class: "mini-count" }, f?.messages !== undefined ? fmtNum(f.messages) : "")),
   );
 }
 
@@ -276,7 +277,7 @@ function renderSidebar() {
   }
   put(
     side,
-    sideItem({ account: "", folder: "INBOX", label: "전체 받은편지함", sub: `계정 ${state.accounts.length}개`, f: sum, extraClass: "all" }),
+    sideItem({ account: "", folder: "INBOX", label: "전체 받은편지함", tip: `모든 계정(${state.accounts.length}개)의 받은편지함`, f: sum, extraClass: "all" }),
     ...state.accounts.map((a) => {
       const folders = state.folders[a.id];
       const open = state.open.has(a.id);
@@ -299,7 +300,7 @@ function renderSidebar() {
       return el(
         "div",
         { class: "side-account" },
-        el("div", { class: "side-row" }, toggle, sideItem({ account: a.id, folder: "INBOX", label: accountName(a.id), sub: a.email || a.id, f: inboxOf(a.id), dot: true })),
+        el("div", { class: "side-row" }, sideItem({ account: a.id, folder: "INBOX", label: accountName(a.id), tip: `${accountName(a.id)} 받은편지함 · ${a.email || a.id}`, f: inboxOf(a.id), dot: true }), toggle),
         open
           ? el(
               "ul",
@@ -339,7 +340,7 @@ function buildSearchForm() {
   const f = document.getElementById("search-form");
   form.from = el("input", { name: "from", placeholder: "보낸 사람 (이름·주소 일부)", "aria-label": "보낸 사람", title: "검색 칸으로: /" });
   form.subject = el("input", { name: "subject", placeholder: "제목 일부", "aria-label": "제목" });
-  form.account = el("select", { name: "account" }, el("option", { value: "" }, "모든 계정"), state.accounts.map((a) => el("option", { value: a.id }, a.alias ? `${a.alias} (${a.id})` : a.id)));
+  form.account = el("select", { name: "account" }, el("option", { value: "" }, "모든 계정"), state.accounts.map((a) => el("option", { value: a.id }, accountName(a.id) === a.id ? a.id : `${accountName(a.id)} (${a.id})`)));
   form.folder = el("select", { name: "folder" });
   form.after = el("input", { name: "after", type: "date" });
   form.before = el("input", { name: "before", type: "date" });
@@ -418,7 +419,6 @@ function viewTitle() {
 }
 /** 목록 줄에 폴더 이름을 보여 줄지 (받은편지함만 볼 때는 숨김) */
 const showFolderInRow = () => view.folder !== "INBOX";
-const showAccountInRow = () => !view.account;
 /** 지금 보는 곳이 휴지통인지 (검색 결과 모두 선택 → 복원) */
 const viewIsTrash = () => Boolean(view.account && view.folder && folderOf(view.account, view.folder)?.role === "trash");
 
@@ -567,25 +567,25 @@ function messageRow(m, i) {
   const li = el(
     "li",
     {
-      class: `msg${m.unread ? " unread" : ""}${checked ? " picked" : ""}${list.openId === m.id ? " opened" : ""}`,
+      class: `msg ${accountColor(m.account)}${m.unread ? " unread" : ""}${checked ? " picked" : ""}${list.openId === m.id ? " opened" : ""}`,
       "data-id": m.id,
       "data-index": String(i),
       tabindex: i === list.focus ? "0" : "-1",
-      "aria-label": `${m.unread ? "안 읽음, " : ""}${m.flagged ? "별표, " : ""}${fromName(m.from)}, ${m.subject || "(제목 없음)"}, ${fmtDate(m.date)}${showAccountInRow() ? `, ${accountName(m.account)}` : ""}`,
-      title: `${fromText(m.from)}\n${fmtDate(m.date)} · ${fmtBytes(m.size)}${showAccountInRow() ? ` · ${accountName(m.account)}` : ""} · ${folderLabel(m.account, m.folder)}`,
+      "aria-label": `${m.unread ? "안 읽음, " : ""}${m.flagged ? "별표, " : ""}${fromName(m.from)}, ${m.subject || "(제목 없음)"}, ${fmtDate(m.date)}, ${accountName(m.account)}`,
+      title: `${fromText(m.from)}\n${fmtDate(m.date)} · ${fmtBytes(m.size)} · ${accountName(m.account)} · ${folderLabel(m.account, m.folder)}`,
       onclick: () => {
         setFocus(i, false);
         openMessage(m.id);
       },
       onfocus: () => setFocus(i, false),
     },
+    el("span", { class: "band", "aria-hidden": "true" }),
     el("label", { class: "pick-hit", onclick: (e) => e.stopPropagation() }, box),
     el("span", { class: "line1" },
-      showAccountInRow() ? el("span", { class: `acct-dot ${accountColor(m.account)}`, title: accountName(m.account), "aria-hidden": "true" }) : null,
-      el("span", { class: "from" }, fromName(m.from)),
-      showAccountInRow() ? el("span", { class: "acct" }, accountName(m.account)) : null,
-      where ? el("span", { class: "where" }, where) : null,
       m.flagged ? el("span", { class: "star", "aria-hidden": "true", title: "별표" }, "★") : null,
+      el("span", { class: "from" }, fromName(m.from)),
+      el("span", { class: "acct" }, accountName(m.account)),
+      where ? el("span", { class: "where" }, where) : null,
       el("span", { class: "when", title: fmtDate(m.date) }, fmtShortDate(m.date)),
     ),
     el("span", { class: "subject" }, m.subject || "(제목 없음)"),
@@ -647,7 +647,7 @@ function renderPager() {
   const pages = pageCount();
   const cur = list.page;
   const btn = (label, page, attrs = {}) =>
-    el("button", { type: "button", class: "page-btn", disabled: page < 1 || page > pages || (page === cur && !attrs.current), "aria-current": attrs.current ? "page" : null, "aria-label": attrs.aria ?? `${page}쪽`, title: attrs.title, onclick: () => gotoPage(page, { scroll: true }) }, label);
+    el("button", { type: "button", class: `page-btn${attrs.step ? " step" : ""}`, disabled: page < 1 || page > pages || (page === cur && !attrs.current), "aria-current": attrs.current ? "page" : null, "aria-label": attrs.aria ?? `${page}쪽`, title: attrs.title, onclick: () => gotoPage(page, { scroll: true }) }, label);
   const nums = new Set([1, pages, cur - 2, cur - 1, cur, cur + 1, cur + 2].filter((p) => p >= 1 && p <= pages));
   const sorted = [...nums].sort((a, b) => a - b);
   const parts = [];
@@ -661,9 +661,14 @@ function renderPager() {
     document.getElementById("pager"),
     show
       ? [
-          btn("‹ 이전", cur - 1, { aria: "이전 쪽", title: "이전 쪽 ([ 또는 PageUp)" }),
-          ...parts,
-          btn("다음 ›", cur + 1, { aria: "다음 쪽", title: "다음 쪽 (] 또는 PageDown)" }),
+          el("span", { class: "pager-sum" }, `${fmtNum(Math.min(list.total, (cur - 1) * list.pageSize + 1))}–${fmtNum(Math.min(list.total, (cur - 1) * list.pageSize + list.items.length))} / 전체 ${fmtNum(list.total)}통`),
+          el(
+            "span",
+            { class: "pager-btns" },
+            btn("‹", cur - 1, { aria: "이전 쪽", title: "이전 쪽 ([ 또는 PageUp)", step: true }),
+            ...parts,
+            btn("›", cur + 1, { aria: "다음 쪽", title: "다음 쪽 (] 또는 PageDown)", step: true }),
+          ),
           size,
         ]
       : [],
@@ -671,7 +676,7 @@ function renderPager() {
   put(
     document.getElementById("pager-top"),
     show && pages > 1
-      ? [btn("‹", cur - 1, { aria: "이전 쪽", title: "이전 쪽 ([)" }), el("span", { class: "page-of" }, `${fmtNum(cur)} / ${fmtNum(pages)}쪽`), btn("›", cur + 1, { aria: "다음 쪽", title: "다음 쪽 (])" })]
+      ? [btn("‹", cur - 1, { aria: "이전 쪽", title: "이전 쪽 ([)", step: true }), el("span", { class: "page-of" }, `${fmtNum(cur)} / ${fmtNum(pages)}쪽`), btn("›", cur + 1, { aria: "다음 쪽", title: "다음 쪽 (])", step: true })]
       : [],
   );
 }
@@ -699,8 +704,9 @@ async function renderBulkbar() {
   const all = el("input", { type: "checkbox", "aria-label": "이 쪽의 메일 모두 선택", checked: shown > 0 && pagePicked === shown, disabled: shown === 0 });
   all.indeterminate = pagePicked > 0 && pagePicked < shown;
   all.addEventListener("change", () => setPage(all.checked));
-  const head = el("label", { class: "check pick-all" }, all, n ? `${fmtNum(n)}통 선택` : "이 쪽 모두 선택");
-  renderSelectBanner(pagePicked, shown);
+  const head = el("label", { class: "check pick-all" }, all, n ? `${fmtNum(n)}통 선택됨` : "이 쪽 모두 선택");
+  bar.classList.toggle("active", n > 0);
+  const allLink = selectAllLink(pagePicked, shown);
   if (!n) return put(bar, head);
 
   // 선택한 메일의 계정들 (검색 결과 모두 선택이면 지금 보는 계정 또는 모든 계정)
@@ -714,7 +720,8 @@ async function renderBulkbar() {
     common.length ? common.map((p) => el("option", { value: p }, accts.length === 1 ? folderLabel(accts[0], p) : p === "INBOX" ? "받은편지함" : p)) : el("option", { value: "" }, "공통 폴더 없음"),
   );
   const allTrash = list.allResults ? viewIsTrash() : selectedMessages().every((m) => folderOf(m.account, m.folder)?.role === "trash");
-  const b = (action, label, key, cls = "secondary") => el("button", { class: cls, title: key ? `${label} (${key})` : label, onclick: (e) => batch(e.currentTarget, action) }, label);
+  const b = (action, label, key, cls = "secondary") =>
+    el("button", { class: cls, title: key ? `${label} (단축키 ${key})` : label, onclick: (e) => batch(e.currentTarget, action) }, label, key ? el("span", { class: "key", "aria-hidden": "true" }, key) : null);
   put(
     bar,
     head,
@@ -734,24 +741,21 @@ async function renderBulkbar() {
           ],
       el("button", { class: "plain-link", title: "선택 해제 (Esc)", onclick: () => clearSelection() }, "선택 해제"),
     ),
+    allLink,
   );
 }
 
-function renderSelectBanner(pagePicked, shown) {
-  const banner = document.getElementById("select-banner");
-  if (list.allResults) {
-    banner.hidden = false;
-    put(banner, el("span", {}, `검색 결과 ${fmtNum(list.total)}통이 모두 선택되었습니다.`), el("button", { class: "plain-link", onclick: () => clearSelection() }, "선택 해제"));
-  } else if (shown > 0 && pagePicked === shown && list.total > shown) {
-    banner.hidden = false;
-    put(
-      banner,
-      el("span", {}, `이 쪽의 ${fmtNum(shown)}통이 선택되었습니다${list.selected.size > shown ? ` (다른 쪽 포함 ${fmtNum(list.selected.size)}통)` : ""}.`),
-      el("button", { class: "plain-link", onclick: () => ((list.allResults = true), renderList(), renderBulkbar()) }, `검색 결과 ${fmtNum(list.total)}통 모두 선택`),
+/** "검색 결과 N통 모두 선택": 이 쪽을 다 골랐고 결과가 더 있을 때 선택 막대 오른쪽에. */
+function selectAllLink(pagePicked, shown) {
+  if (list.allResults) return el("span", { class: "select-all", role: "status" }, `검색 결과 ${fmtNum(list.total)}통이 모두 선택되었습니다.`);
+  if (shown > 0 && pagePicked === shown && list.total > shown)
+    return el(
+      "span",
+      { class: "select-all" },
+      list.selected.size > shown ? el("span", { class: "muted" }, `다른 쪽 포함 ${fmtNum(list.selected.size)}통 · `) : null,
+      el("button", { class: "plain-link strong", onclick: () => ((list.allResults = true), renderList(), renderBulkbar()) }, `검색 결과 ${fmtNum(list.total)}통 모두 선택`),
     );
-  } else {
-    banner.hidden = true;
-  }
+  return null;
 }
 
 // ───────────── 일괄 처리, 되돌리기 ─────────────
@@ -1018,7 +1022,7 @@ function onKey(e) {
 
 function statsForm() {
   const f = document.getElementById("stats-form");
-  const account = el("select", { name: "account" }, el("option", { value: "" }, "모든 계정"), state.accounts.map((a) => el("option", { value: a.id }, a.alias ? `${a.alias} (${a.id})` : a.id)));
+  const account = el("select", { name: "account" }, el("option", { value: "" }, "모든 계정"), state.accounts.map((a) => el("option", { value: a.id }, accountName(a.id) === a.id ? a.id : `${accountName(a.id)} (${a.id})`)));
   const from = el("input", { name: "from", placeholder: "이름·주소 일부" });
   const after = el("input", { name: "after", type: "date" });
   const before = el("input", { name: "before", type: "date" });
@@ -1105,6 +1109,94 @@ async function loadJobs() {
   }
 }
 
+// ───────────── 화면 밝기, 계정 표시 설정 (도구 메뉴) ─────────────
+
+/** 자동(OS 설정)·라이트·다크. theme.js가 첫 그림 전에 같은 값을 적용합니다. */
+function setTheme(choice, { save = true } = {}) {
+  if (choice === "light" || choice === "dark") document.documentElement.dataset.theme = choice;
+  else delete document.documentElement.dataset.theme;
+  for (const b of document.querySelectorAll("[data-theme-choice]")) b.setAttribute("aria-pressed", b.dataset.themeChoice === (choice || "auto") ? "true" : "false");
+  if (save) store(THEME_KEY, choice === "light" || choice === "dark" ? choice : "auto");
+}
+
+async function loadDisplay() {
+  try {
+    const r = await api("/api/ui-settings");
+    state.palette = r.palette;
+    state.display = Object.fromEntries(r.accounts.map((a) => [a.id, a]));
+  } catch (e) {
+    toast(`계정 표시 설정을 읽지 못해 기본 이름으로 보여 줍니다. ${e.message}`, { ms: 8000 });
+  }
+}
+
+function openAccountSettings() {
+  document.getElementById("tools").open = false;
+  const rows = document.getElementById("account-settings-rows");
+  put(
+    rows,
+    state.accounts.map((a) => {
+      const d = state.display[a.id] ?? { nickname: accountName(a.id), color: "", defaultNickname: a.id, defaultColor: "" };
+      const nick = el("input", { name: `nick-${a.id}`, value: d.nickname, maxlength: "20", required: true, "aria-label": `${a.email || a.id} 닉네임` });
+      const swatches = el(
+        "div",
+        { class: "swatches", role: "radiogroup", "aria-label": `${d.nickname} 색` },
+        state.palette.map((p) =>
+          el(
+            "label",
+            { class: `swatch acct-${p.id}`, title: p.label },
+            el("input", { type: "radio", name: `color-${a.id}`, value: p.id, checked: p.id === d.color }),
+            el("span", { class: "chip", "aria-hidden": "true" }),
+            el("span", { class: "swatch-name" }, p.label),
+          ),
+        ),
+      );
+      const reset = el(
+        "button",
+        {
+          type: "button",
+          class: "plain-link",
+          onclick: () => {
+            nick.value = d.defaultNickname;
+            const r = rows.querySelector(`input[name="color-${CSS.escape(a.id)}"][value="${CSS.escape(d.defaultColor)}"]`);
+            if (r) r.checked = true;
+          },
+        },
+        "기본값",
+      );
+      return el(
+        "fieldset",
+        { class: "acct-setting", "data-account": a.id },
+        el("legend", {}, `${a.email || a.id}`, el("span", { class: "muted" }, ` · ${a.id} · 기본 이름 ${d.defaultNickname}`)),
+        el("div", { class: "acct-setting-row" }, el("label", { class: "nick" }, "닉네임", nick), reset),
+        swatches,
+      );
+    }),
+  );
+  document.getElementById("account-settings").showModal();
+}
+
+async function saveAccountSettings() {
+  const accounts = {};
+  for (const fs of document.querySelectorAll("#account-settings-rows fieldset")) {
+    const id = fs.dataset.account;
+    const d = state.display[id];
+    const nickname = fs.querySelector("input.nick, input[name^='nick-']").value.trim();
+    const color = fs.querySelector("input[type=radio]:checked")?.value;
+    accounts[id] = {
+      nickname: !nickname || nickname === d?.defaultNickname ? null : nickname,
+      color: !color || color === d?.defaultColor ? null : color,
+    };
+  }
+  const r = await api("/api/ui-settings", { accounts });
+  state.display = Object.fromEntries(r.accounts.map((a) => [a.id, a]));
+  for (const sel of document.querySelectorAll('select[name="account"]'))
+    for (const o of sel.options) if (o.value) o.textContent = accountName(o.value) === o.value ? o.value : `${accountName(o.value)} (${o.value})`;
+  document.getElementById("view-title").textContent = viewTitle();
+  renderSidebar();
+  renderList();
+  toast("계정 표시 설정을 저장했습니다.");
+}
+
 // ───────────── 시작 ─────────────
 
 async function main() {
@@ -1114,6 +1206,13 @@ async function main() {
     if (tools.open && !tools.contains(e.target)) tools.open = false;
   });
   document.addEventListener("keydown", onKey);
+  document.getElementById("help-open").addEventListener("click", openHelp);
+  for (const b of document.querySelectorAll("[data-theme-choice]")) b.addEventListener("click", () => setTheme(b.dataset.themeChoice));
+  setTheme(recall(THEME_KEY) ?? "auto", { save: false });
+  document.getElementById("open-account-settings").addEventListener("click", openAccountSettings);
+  document.getElementById("account-settings").addEventListener("close", (e) => {
+    if (e.currentTarget.returnValue === "save") guard(null, saveAccountSettings);
+  });
   const t = document.getElementById("toast");
   t.addEventListener("mouseenter", () => clearTimeout(toastState.timer));
   t.addEventListener("mouseleave", () => {
@@ -1124,6 +1223,7 @@ async function main() {
   if (PAGE_SIZES.includes(savedSize)) list.pageSize = savedSize;
   try {
     state.accounts = (await api("/api/accounts")).accounts;
+    await loadDisplay();
   } catch (e) {
     toast(e.message, { sticky: true });
     return;

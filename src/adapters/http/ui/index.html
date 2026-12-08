@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>Mailfold</title>
+<script src="/ui/theme.js"></script>
+<link rel="stylesheet" href="/ui/fonts.css">
 <link rel="stylesheet" href="/ui/app.css">
 <script type="module" src="/ui/app.js"></script>
 </head>
@@ -18,9 +20,19 @@
       <summary>도구</summary>
       <div class="tools-menu">
         <button data-tab="stats">통계</button>
+        <button id="open-account-settings" type="button">계정 표시 설정</button>
+        <div class="menu-group" role="group" aria-labelledby="theme-label">
+          <span id="theme-label" class="menu-label">화면 밝기</span>
+          <div class="theme-choice">
+            <button type="button" data-theme-choice="auto">자동</button>
+            <button type="button" data-theme-choice="light">라이트</button>
+            <button type="button" data-theme-choice="dark">다크</button>
+          </div>
+        </div>
       </div>
     </details>
   </nav>
+  <button id="help-open" class="help-open" type="button" title="키보드 단축키 (?)">단축키 보기: <kbd>?</kbd></button>
 </header>
 <main>
   <section id="tab-mail" class="tab mail-layout">
@@ -34,7 +46,6 @@
       <h2 id="view-title" class="view-title">전체 받은편지함</h2>
       <form id="search-form" class="searchbar" role="search"></form>
       <div id="bulkbar" class="bulkbar" role="toolbar" aria-label="선택한 메일 작업"></div>
-      <div id="select-banner" class="select-banner" hidden></div>
       <div class="list-head">
         <p id="search-summary" class="muted" aria-live="polite"></p>
         <nav id="pager-top" class="pager compact" aria-label="쪽 이동 (위)"></nav>
@@ -72,6 +83,17 @@
     <p class="muted">검색 칸에 글자를 쓰는 동안에는 단축키가 꺼집니다.</p>
     <dl id="help-keys" class="keys"></dl>
     <menu><button value="close">닫기</button></menu>
+  </form>
+</dialog>
+<dialog id="account-settings" aria-labelledby="account-settings-title">
+  <form method="dialog" id="account-settings-form">
+    <h2 id="account-settings-title">계정 표시 설정</h2>
+    <p class="muted">목록과 사이드바에 보이는 계정 닉네임과 색입니다. 이 PC의 Mailfold에만 저장되고 메일 서버에는 보내지 않습니다.</p>
+    <div id="account-settings-rows"></div>
+    <menu>
+      <button value="cancel" class="secondary">닫기</button>
+      <button value="save" id="account-settings-save">저장</button>
+    </menu>
   </form>
 </dialog>
 <dialog id="confirm">

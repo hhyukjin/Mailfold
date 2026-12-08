@@ -179,7 +179,6 @@ describe("웹 UI (로컬 모드)", () => {
     const html = await (await fetch(`${base}/ui`)).text();
     expect(html).toMatch(/<nav id="pager" class="pager"[^>]*aria-label=/);
     expect(html).toContain('id="pager-top"');
-    expect(html).toContain('id="select-banner"');
     expect(html).toMatch(/<dialog id="help"[\s\S]*id="help-keys"/);
     expect(html).toContain('id="toast-actions"');
     expect(html).toContain('aria-describedby="kbd-hint"');
@@ -193,8 +192,49 @@ describe("웹 UI (로컬 모드)", () => {
     expect(js).toContain("되돌리기");
     expect(js).not.toContain("innerHTML");
     const css = await (await fetch(`${base}/ui/app.css`)).text();
-    expect(css).toContain("--danger-bg");
     expect(css).toContain(".pick-hit");
+    expect(js).toContain("검색 결과"); // 검색 결과 N통 모두 선택
+  });
+
+  it("외형: 글꼴은 앱이 직접 주고(CDN 없음), 화면 밝기·계정 표시 설정 메뉴가 있다", async () => {
+    const { base } = await start();
+    const html = await (await fetch(`${base}/ui`)).text();
+    expect(html).toContain('href="/ui/fonts.css"');
+    expect(html).toContain('src="/ui/theme.js"');
+    expect(html).not.toMatch(/googleapis|cdn|https:\/\//);
+    expect(html).toContain('data-theme-choice="dark"');
+    expect(html).toContain('id="account-settings"');
+    const css = await (await fetch(`${base}/ui/fonts.css`)).text();
+    expect(css).toContain("font-family: 'IBM Plex Sans KR'");
+    expect(css).not.toContain("./files/");
+    const files = [...css.matchAll(/url\(fonts\/([^)]+)\)/g)].map((m) => m[1]!);
+    expect(new Set(css.match(/font-weight: \d+/g))).toEqual(new Set(["font-weight: 400", "font-weight: 500", "font-weight: 600"]));
+    const font = await fetch(`${base}/ui/fonts/${files[0]}`);
+    expect(font.status).toBe(200);
+    expect(font.headers.get("content-type")).toBe("font/woff2");
+    expect((await fetch(`${base}/ui/fonts/..%2F..%2Fpackage.json`)).status).toBe(404);
+    expect((await fetch(`${base}/ui/fonts/ibm-plex-sans-kr-0-700-normal.woff2`)).status).toBe(404); // 쓰지 않는 굵기
+    expect((await fetch(`${base}/ui/theme.js`)).headers.get("content-type")).toContain("javascript");
+    const app = await (await fetch(`${base}/ui/app.css`)).text();
+    expect(app).toContain('font-family: "IBM Plex Sans KR"');
+    expect(app).toContain("tabular-nums");
+    expect(app).toContain(':root[data-theme="dark"]');
+  });
+
+  it("계정 표시 설정 API: 기본값, 저장, 잘못된 값 거부, POST 보호", async () => {
+    const { post, json, base } = await start();
+    const r = await json(fetch(`${base}/api/ui-settings`));
+    expect(r.accounts).toEqual([
+      expect.objectContaining({ id: "naver1", nickname: "개인 네이버", color: "teal" }),
+      expect.objectContaining({ id: "gmail2", nickname: "gmail2", color: "violet" }),
+    ]);
+    expect(r.palette.length).toBeGreaterThanOrEqual(5);
+    const saved = await json(post("/api/ui-settings", { accounts: { gmail2: { nickname: "학교", color: "green" } } }));
+    expect(saved.accounts[1]).toMatchObject({ nickname: "학교", color: "green" });
+    expect((await json(fetch(`${base}/api/ui-settings`))).accounts[1]).toMatchObject({ nickname: "학교" });
+    const bad = await post("/api/ui-settings", { accounts: { gmail2: { color: "#000000" } } });
+    expect(bad.status).toBe(400);
+    expect((await post("/api/ui-settings", { accounts: {} }, { origin: "http://evil.example", "x-mailfold": "1" })).status).toBe(403);
   });
 
   it("ui: false면 /ui와 /api가 없다", async () => {
