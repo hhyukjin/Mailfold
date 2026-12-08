@@ -135,7 +135,9 @@ describe("웹 UI (로컬 모드)", () => {
     expect(html).toContain('data-tab="mail"');
     expect(html).toContain('data-tab="jobs"');
     expect(html).toMatch(/<details id="tools"[\s\S]*data-tab="stats"[\s\S]*<\/details>/);
+    expect(html).toMatch(/<button id="side-collapse"[^>]*aria-controls="side-body"[^>]*aria-expanded="true"/); // 사이드바 전체 접기
     const js = await (await fetch(`${base}/ui/app.js`)).text();
+    expect(js).toContain("mailfold.sidebarCollapsed"); // 접힘 상태를 브라우저에 기억
     expect(js).toContain("/api/plan-ids");
     expect(js).not.toContain('"/api/plan"');
   });

@@ -24,7 +24,8 @@ const STATUS = { running: "실행 중", done: "완료", partial: "일부 실패"
 const IMAP_VISIBLE_LIMIT = 5000;
 const PAGE = 50;
 
-const state = { accounts: [], folders: {}, open: new Set(), partial: [], foldersLoaded: false, stale: false };
+const state = { accounts: [], folders: {}, open: new Set(), partial: [], foldersLoaded: false, stale: false, sideCollapsed: false };
+const SIDE_KEY = "mailfold.sidebarCollapsed";
 
 // ───────────── 도우미 ─────────────
 
@@ -160,11 +161,68 @@ function sideItem({ account, folder, label, sub, f, extraClass = "" }) {
   );
 }
 
-function renderSidebar() {
-  const side = document.getElementById("sidebar");
-  const inboxOf = (id) => state.folders[id]?.find((f) => f.role === "inbox" || f.path === "INBOX");
+const inboxOf = (id) => state.folders[id]?.find((f) => f.role === "inbox" || f.path === "INBOX");
+function inboxSum() {
   const inboxes = state.accounts.map((a) => inboxOf(a.id)).filter((f) => f?.messages !== undefined);
-  const sum = inboxes.length ? { messages: inboxes.reduce((n, f) => n + f.messages, 0), unseen: inboxes.reduce((n, f) => n + (f.unseen ?? 0), 0) } : undefined;
+  return inboxes.length ? { messages: inboxes.reduce((n, f) => n + f.messages, 0), unseen: inboxes.reduce((n, f) => n + (f.unseen ?? 0), 0) } : undefined;
+}
+
+/** 접힌 사이드바의 한 칸: 계정 닉네임과 받은편지함 메일 수만. */
+function sideMini({ account, label, f }) {
+  const current = view.account === account && view.folder === "INBOX";
+  const spoken = `${label} 받은편지함${f?.messages !== undefined ? `, 안 읽음 ${fmtNum(f.unseen)}통, 전체 ${fmtNum(f.messages)}통` : ""}`;
+  return el(
+    "button",
+    { class: "side-mini", "aria-current": current ? "true" : null, "aria-label": spoken, title: spoken, onclick: () => go({ account, folder: "INBOX" }) },
+    el("span", { class: "mini-name" }, label),
+    counts(f),
+  );
+}
+
+/** 사이드바 전체 접기·펼치기. 상태는 브라우저(localStorage)에 기억합니다. */
+function setSideCollapsed(on, { save = true } = {}) {
+  state.sideCollapsed = on;
+  document.getElementById("tab-mail").classList.toggle("side-collapsed", on);
+  const btn = document.getElementById("side-collapse");
+  btn.setAttribute("aria-expanded", on ? "false" : "true");
+  btn.setAttribute("aria-label", on ? "사이드바 펼치기" : "사이드바 접기");
+  btn.title = on ? "사이드바 펼치기" : "사이드바 접기";
+  btn.querySelector(".side-collapse-icon").textContent = on ? "»" : "«";
+  btn.querySelector(".side-collapse-text").textContent = on ? "" : "접기";
+  if (save) {
+    try {
+      localStorage.setItem(SIDE_KEY, on ? "1" : "0");
+    } catch {
+      /* 저장할 수 없으면 이번만 */
+    }
+  }
+  renderSidebar();
+}
+
+function initSideCollapsed() {
+  let saved = null;
+  try {
+    saved = localStorage.getItem(SIDE_KEY);
+  } catch {
+    /* 읽을 수 없으면 기본값 */
+  }
+  const narrow = matchMedia("(max-width: 760px)").matches;
+  document.getElementById("side-collapse").addEventListener("click", () => setSideCollapsed(!state.sideCollapsed));
+  setSideCollapsed(saved === null ? narrow : saved === "1", { save: false });
+}
+
+function renderSidebar() {
+  const side = document.getElementById("side-body");
+  const focused = document.activeElement?.dataset?.toggleFor; // 다시 그린 뒤 폴더 펼치기 버튼에 focus를 돌려줌
+  const sum = inboxSum();
+  if (state.sideCollapsed) {
+    put(
+      side,
+      el("div", { class: "side-minis" }, sideMini({ account: "", label: "전체", f: sum }), state.accounts.map((a) => sideMini({ account: a.id, label: accountName(a.id), f: inboxOf(a.id) }))),
+      state.partial.length ? el("div", { class: "side-mini-warn", title: state.partial.map((p) => `${p.account}: ${p.error}`).join("\n") }, `⚠ ${state.partial.length}`) : null,
+    );
+    return;
+  }
   put(
     side,
     sideItem({ account: "", folder: "INBOX", label: "전체 받은편지함", sub: `계정 ${state.accounts.length}개`, f: sum, extraClass: "all" }),
@@ -175,6 +233,7 @@ function renderSidebar() {
         "button",
         {
           class: "toggle",
+          "data-toggle-for": a.id,
           "aria-expanded": open ? "true" : "false",
           "aria-label": `${accountName(a.id)} 폴더 ${open ? "접기" : "펼치기"}`,
           onclick: () => {
@@ -205,6 +264,7 @@ function renderSidebar() {
     }),
     ...state.partial.map((p) => el("div", { class: "warn" }, `${p.account}: ${p.error}`)),
   );
+  if (focused) side.querySelector(`[data-toggle-for="${CSS.escape(focused)}"]`)?.focus();
 }
 
 async function loadSidebar() {
@@ -631,7 +691,7 @@ async function main() {
   statsForm();
   document.getElementById("more").addEventListener("click", (e) => guard(e.currentTarget, () => runSearch(true)));
   showTab(location.hash.slice(1) || "mail");
-  renderSidebar();
+  initSideCollapsed();
   // 목록과 폴더 수(STATUS)를 함께 읽습니다. 폴더 수는 폴더가 많으면 조금 걸립니다.
   await Promise.all([go({ account: "", folder: "INBOX" }).catch((e) => toast(e.message)), loadSidebar()]);
 }

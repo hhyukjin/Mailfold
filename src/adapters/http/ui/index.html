@@ -24,7 +24,12 @@
 </header>
 <main>
   <section id="tab-mail" class="tab mail-layout">
-    <aside id="sidebar" class="sidebar" aria-label="계정과 폴더"></aside>
+    <aside id="sidebar" class="sidebar" aria-label="계정과 폴더">
+      <button id="side-collapse" class="side-collapse" type="button" aria-controls="side-body" aria-expanded="true">
+        <span class="side-collapse-icon" aria-hidden="true">«</span><span class="side-collapse-text">접기</span>
+      </button>
+      <div id="side-body"></div>
+    </aside>
     <div class="mail-main">
       <h2 id="view-title" class="view-title">전체 받은편지함</h2>
       <form id="search-form" class="searchbar" role="search"></form>
