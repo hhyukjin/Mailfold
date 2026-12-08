@@ -11,6 +11,7 @@
 import { createHash } from "node:crypto";
 import { asMailfoldError, MailfoldError, notFoundError, validationError } from "./errors.js";
 import { normalizeFilter, type Filter } from "./filter.js";
+import { decodeMessageRef } from "./message-ref.js";
 import type { MailService, UpdateAction } from "./mail-service.js";
 import type { AuditEntry, AuditLog, FlagChange, MailProvider, MoveResult } from "./ports.js";
 import type { FolderWithCounts, MessageSummary, PartialFailure } from "./types.js";
@@ -19,6 +20,8 @@ import { checkFolderRoom, checkTrashRoom, differs, gmailSafeMove, invisibleAfter
 export { gmailSafeMove } from "./write-guards.js";
 
 export type BulkAction = UpdateAction;
+/** 계획의 동작: BulkAction + restore (restore는 웹 UI 선택 처리에서만, planIds) */
+export type PlanAction = BulkAction | "restore";
 
 export const MAX_PLAN_MESSAGES = 5000;
 /** 보호 규칙을 적용하려고 header를 읽는 최대 수. 넘으면 조건을 좁히라고 안내합니다. */
@@ -37,7 +40,7 @@ export interface Plan {
   id: string;
   createdAt: string;
   expiresAt: string;
-  action: BulkAction;
+  action: PlanAction;
   destination?: string;
   filter: Filter;
   includeProtected: boolean;
@@ -101,7 +104,7 @@ export class MemoryAuditLog implements AuditLog {
 
 const RESTORE_NOTE = "휴지통에서 꺼낸 메일은 원래 폴더와 상관없이 받은편지함으로 옮겼습니다 (§7.5).";
 const NON_RETRYABLE = new Set(["VALIDATION", "UIDVALIDITY_CHANGED", "NOT_FOUND", "TRASH_NOT_FOUND", "UNSUPPORTED", "AUTH"]);
-const MOVE_ACTIONS = new Set<BulkAction>(["move", "trash", "archive"]);
+const MOVE_ACTIONS = new Set<PlanAction>(["move", "trash", "archive"]);
 
 export class BulkService {
   private readonly plans = new Map<string, Plan>();
@@ -226,6 +229,98 @@ export class BulkService {
       }
     }
 
+    return this.buildPlan({ action, destination, filter, includeProtected, kept, uidValidityOf, reasons, notes, partial, providers, now });
+  }
+
+  /**
+   * 웹 UI의 "선택한 메일" 일괄 처리용 계획. 조건 대신 메일 id 목록으로 만들고, 나머지(적용·기록·되돌리기·안전 장치)는 plan과 같습니다.
+   * 사용자가 직접 고른 메일이므로 보호 규칙(별표·중요·최근 7일)으로 빼지 않습니다. restore(휴지통 → 받은편지함)도 여기서만 됩니다.
+   */
+  async planIds(input: { ids: string[]; action: PlanAction; destination?: string }): Promise<Plan> {
+    const { action } = input;
+    const destination = input.destination?.trim() || undefined;
+    const ids = [...new Set(input.ids.map((x) => x.trim()).filter(Boolean))];
+    if (ids.length === 0) throw validationError("메일을 하나 이상 골라 주세요.");
+    if (ids.length > MAX_PLAN_MESSAGES) throw validationError(`한 번에 ${MAX_PLAN_MESSAGES}통까지만 처리합니다 (${ids.length}통).`);
+    if (action === "move" && !destination) throw validationError("move에는 destination(옮길 폴더 경로)이 필요합니다.");
+    if (action !== "move" && destination) throw validationError("destination은 move에서만 씁니다.");
+
+    const groups = new Map<string, { account: string; folder: string; uidValidity: string; uids: number[] }>();
+    for (const id of ids) {
+      const ref = decodeMessageRef(id);
+      const key = `${ref.account}\u0000${ref.mailbox}\u0000${ref.uidValidity}`;
+      const g = groups.get(key) ?? { account: ref.account, folder: ref.mailbox, uidValidity: ref.uidValidity, uids: [] };
+      g.uids.push(ref.uid);
+      groups.set(key, g);
+    }
+    const reasons: Record<string, number> = {};
+    const exclude = (r: string, n = 1) => (reasons[r] = (reasons[r] ?? 0) + n);
+    const kept: MessageSummary[] = [];
+    const partial: PartialFailure[] = [];
+    const uidValidityOf = new Map<string, string>();
+    const providers = new Map<string, MailProvider>();
+    const seenGmail = new Set<string>();
+    for (const g of groups.values()) {
+      const p = this.service.provider(g.account);
+      if (!p) throw notFoundError(`메일 id의 계정(${g.account})이 없습니다.`);
+      providers.set(g.account, p);
+      const folders = await p.listFolders({ withCounts: false });
+      const role = folders.find((f) => f.path === g.folder)?.role;
+      if (action === "restore" && role !== "trash") throw validationError("복원은 휴지통에 있는 메일에만 할 수 있습니다.");
+      if (MOVE_ACTIONS.has(action) && role === "trash") throw validationError(`[${g.account}] 휴지통 안의 메일은 복원만 할 수 있습니다.`);
+      if (action === "move" && !folders.some((f) => f.path === destination && f.selectable)) {
+        throw notFoundError(`[${g.account}] "${destination}" 폴더가 없습니다.`, "폴더를 먼저 만들어 주세요.");
+      }
+      if (action === "move" && folders.find((f) => f.path === destination)?.role === "trash") throw validationError("휴지통으로 옮길 때는 휴지통 동작을 써 주세요.");
+      uidValidityOf.set(`${g.account}\u0000${g.folder}`, g.uidValidity);
+      let items: MessageSummary[];
+      try {
+        items = await p.fetchSummaries(g.folder, g.uidValidity, g.uids);
+      } catch (e) {
+        const err = asMailfoldError(e, g.account);
+        partial.push({ account: g.account, code: err.code, error: `${err.message} (${g.folder})` });
+        continue;
+      }
+      exclude("missing", g.uids.length - items.length);
+      const gmail = p.account.strategy === "gmail";
+      for (const m of items) {
+        if (gmail && m.gmailMessageId) {
+          const key = `${m.account}\u0000${m.gmailMessageId}`;
+          if (seenGmail.has(key)) {
+            exclude("duplicate");
+            continue;
+          }
+          seenGmail.add(key);
+        }
+        if (action === "archive" && gmail && role !== "inbox") {
+          exclude("notInInbox");
+          continue;
+        }
+        if (action === "move" && g.folder === destination) {
+          exclude("alreadyThere");
+          continue;
+        }
+        kept.push(m);
+      }
+    }
+    for (const k of Object.keys(reasons)) if (!reasons[k]) delete reasons[k];
+    return this.buildPlan({ action, destination, filter: {}, includeProtected: true, kept, uidValidityOf, reasons, notes: [], partial, providers: [...providers.values()], now: this.now() });
+  }
+
+  private async buildPlan(a: {
+    action: PlanAction;
+    destination?: string;
+    filter: Filter;
+    includeProtected: boolean;
+    kept: MessageSummary[];
+    uidValidityOf: Map<string, string>;
+    reasons: Record<string, number>;
+    notes: string[];
+    partial: PartialFailure[];
+    providers: MailProvider[];
+    now: number;
+  }): Promise<Plan> {
+    const { action, destination, filter, includeProtected, kept, uidValidityOf, reasons, notes, partial, providers, now } = a;
     if (kept.length > MAX_PLAN_MESSAGES) {
       throw validationError(`대상이 ${kept.length}통이라 계획을 만들지 않았습니다 (최대 ${MAX_PLAN_MESSAGES}통).`, "before 같은 조건으로 나눠서 계획해 주세요.");
     }
@@ -409,6 +504,14 @@ export class BulkService {
       this.auditMove(job, t, "move", r);
       const invisible = await invisibleAfterMove(p, r);
       return { done: r.moved.length, invisible, destination: r.destination, lost: lostMails(t.account, t.folder, before, invisible) };
+    }
+    if (plan.action === "restore") {
+      // 휴지통 → 받은편지함 (기록 없이 항상, §7.5)
+      const inbox = restoreTarget(folders, t.account);
+      await checkFolderRoom(p, inbox, uids.length);
+      const r = await p.move(t.folder, t.uidValidity, uids, inbox);
+      this.auditMove(job, t, "move", r);
+      return { done: r.moved.length, invisible: await invisibleAfterMove(p, r), destination: r.destination };
     }
     if (plan.action === "archive") {
       const all = folders.find((f) => f.role === "all");
@@ -612,7 +715,7 @@ export class BulkService {
 }
 
 
-function flagChangeFor(action: BulkAction, gmail: boolean): FlagChange | undefined {
+function flagChangeFor(action: PlanAction, gmail: boolean): FlagChange | undefined {
   switch (action) {
     case "mark_read":
       return { seen: true };

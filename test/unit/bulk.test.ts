@@ -446,3 +446,85 @@ describe("예전 audit 줄 (labels 필드 포함)", () => {
     expect(first.gmail.calls.some((c) => c.startsWith("copy:"))).toBe(false);
   });
 });
+
+describe("선택한 메일 일괄 처리 (planIds, 웹 UI)", () => {
+  const ids = async (service: MailService, filter: object, limit = 50) => (await service.search(filter, { limit })).items.map((m) => m.id);
+
+  it("고른 메일만 계획하고, 보호 규칙(별표·최근)으로 빼지 않는다 → 적용 → 되돌리기", async () => {
+    const { service, bulk, naver } = setup();
+    const before = snapshot(naver);
+    const picked = await ids(service, { accounts: ["naver1"], fromDomain: ["aliexpress.com"] });
+    expect(picked).toHaveLength(8);
+    const p = await bulk.planIds({ ids: [...picked, picked[0]!], action: "mark_read" });
+    expect(p.totals.messages).toBe(8);
+    expect(p.excluded.total).toBe(0);
+    const job = await bulk.apply(p.id, p.fingerprint);
+    expect(job).toMatchObject({ status: "done", progress: { done: 8 } });
+    await bulk.undo(job.id);
+    expect(snapshot(naver)).toEqual(before);
+  });
+
+  it("여러 계정을 한 계획으로 (계정별 수)", async () => {
+    const { service, bulk } = setup();
+    const a = await ids(service, { accounts: ["naver1"] }, 2);
+    const b = await ids(service, { accounts: ["gmail2"], folders: ["INBOX"] }, 2);
+    const p = await bulk.planIds({ ids: [...a, ...b], action: "flag" });
+    expect(p.totals.byAccount).toEqual({ naver1: 2, gmail2: 2 });
+  });
+
+  it("restore: 휴지통 메일만, 받은편지함으로, 되돌리면 다시 휴지통", async () => {
+    const { service, bulk, naver } = setup({ naverTrash: { messages: makeMessages(3, (i) => ({ uid: 500 + i, subject: `지운 메일 ${i}` })) } });
+    expect(await code(bulk.planIds({ ids: await ids(service, { accounts: ["naver1"], folders: ["INBOX"] }, 1), action: "restore" }))).toBe("VALIDATION");
+    const p = await bulk.planIds({ ids: await ids(service, { accounts: ["naver1"], folders: ["Deleted Messages"] }), action: "restore" });
+    const job = await bulk.apply(p.id, p.fingerprint);
+    expect(job).toMatchObject({ status: "done", progress: { done: 3 } });
+    expect((await subjects(naver, "INBOX")).filter((s) => s.startsWith("지운 메일"))).toHaveLength(3);
+    await bulk.undo(job.id);
+    expect(await subjects(naver, "Deleted Messages")).toHaveLength(3);
+  });
+
+  it("휴지통 안 메일에는 이동·보관·휴지통을 거부", async () => {
+    const { service, bulk } = setup({ naverTrash: { messages: makeMessages(1, () => ({ uid: 500 })) } });
+    const t = await ids(service, { accounts: ["naver1"], folders: ["Deleted Messages"] });
+    for (const action of ["trash", "archive"] as const) expect(await code(bulk.planIds({ ids: t, action }))).toBe("VALIDATION");
+    expect(await code(bulk.planIds({ ids: t, action: "move", destination: "업무" }))).toBe("VALIDATION");
+  });
+
+  it("move: 없는 폴더는 NOT_FOUND, 이미 그 폴더인 메일은 alreadyThere로 뺀다", async () => {
+    const { service, bulk } = setup();
+    const inbox = await ids(service, { accounts: ["naver1"] }, 2);
+    expect(await code(bulk.planIds({ ids: inbox, action: "move", destination: "없는폴더" }))).toBe("NOT_FOUND");
+    expect(await code(bulk.planIds({ ids: inbox, action: "move" }))).toBe("VALIDATION");
+    const p = await bulk.planIds({ ids: inbox, action: "move", destination: "INBOX" });
+    expect(p.excluded.reasons).toEqual({ alreadyThere: 2 });
+    expect(p.totals.messages).toBe(0);
+  });
+
+  it("Gmail 보관: 받은편지함 밖 메일은 notInInbox, 같은 메일(전체보관함 사본)은 한 번만", async () => {
+    const { service, bulk } = setup();
+    const inbox = await ids(service, { accounts: ["gmail2"], folders: ["INBOX"] });
+    const all = await ids(service, { accounts: ["gmail2"], folders: ["[Gmail]/전체보관함"] });
+    const p = await bulk.planIds({ ids: [...inbox, ...all], action: "archive" });
+    expect(p.totals.messages).toBe(3);
+    expect(p.excluded.reasons.duplicate! + p.excluded.reasons.notInInbox!).toBe(6);
+  });
+
+  it("네이버 휴지통은 한 작업에 1,000통까지", async () => {
+    const { service, bulk } = setup({ naverInbox: makeMessages(1001, (i) => ({ uid: 1 + i })) });
+    const all = await ids(service, { accounts: ["naver1"] }, 100);
+    expect(all).toHaveLength(100);
+    // 1,001개 id를 직접 만든다 (검색 한 번은 100개까지)
+    const ref = all[0]!.split(":");
+    const many = Array.from({ length: 1001 }, (_, i) => [...ref.slice(0, 3), String(1 + i)].join(":"));
+    expect(await code(bulk.planIds({ ids: many, action: "trash" }))).toBe("VALIDATION");
+    const ok = await bulk.planIds({ ids: many.slice(0, 1000), action: "trash" });
+    expect(ok.totals.messages).toBe(1000);
+    expect(ok.warnings.join(" ")).toContain("웹");
+  });
+
+  it("빈 목록·5,001개는 거부", async () => {
+    const { bulk } = setup();
+    expect(await code(bulk.planIds({ ids: [], action: "mark_read" }))).toBe("VALIDATION");
+    expect(await code(bulk.planIds({ ids: Array.from({ length: 5001 }, (_, i) => `x${i}`), action: "mark_read" }))).toBe("VALIDATION");
+  });
+});
