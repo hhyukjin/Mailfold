@@ -483,7 +483,7 @@ function renderCacheStatus() {
   const failed = r.accounts.filter((a) => a.state === "failed");
   const times = r.accounts.map((a) => a.lastSyncedAt).filter(Boolean).sort();
   const detail = r.accounts
-    .map((a) => `${accountName(a.account)}: ${a.state === "syncing" ? `맞추는 중 ${a.foldersDone}/${a.foldersTotal} 폴더` : a.state === "failed" ? `실패 (${a.error ?? ""})` : a.lastSyncedAt ? `${ago(a.lastSyncedAt)} 맞춤` : "아직 안 맞춤"}${a.added ? ` · 새 메일 ${fmtNum(a.added)}통` : ""}`)
+    .map((a) => `${accountName(a.account)}: ${a.state === "syncing" ? `맞추는 중 ${a.foldersDone}/${a.foldersTotal} 폴더` : a.state === "failed" ? `실패 (${a.error ?? ""})` : a.lastSyncedAt ? `${ago(a.lastSyncedAt)} 맞춤` : "아직 안 맞춤"}${a.added ? ` · header ${fmtNum(a.added)}통 받음` : ""}`)
     .join("\n");
   p.className = `cache-status${syncing.length ? " syncing" : failed.length ? " failed" : ""}`;
   p.title = detail;
@@ -491,17 +491,21 @@ function renderCacheStatus() {
   const text = syncing.length
     ? short
       ? "맞추는 중"
-      : `메일 목록 맞추는 중 · ${syncing.map((a) => `${accountName(a.account)} ${a.foldersDone}/${a.foldersTotal}`).join(", ")}`
+      : "메일 목록 맞추는 중"
     : failed.length
       ? short
         ? "실패"
-        : `동기화 실패: ${failed.map((a) => accountName(a.account)).join(", ")} (마우스를 올리면 이유)`
+        : `동기화 실패: ${failed.map((a) => `${accountName(a.account)} (${a.error ?? "이유 모름"})`).join(", ")}`
       : times.length
         ? short
           ? ago(times[0])
           : `마지막 동기화 ${ago(times[0])}`
         : "";
-  put(p, el("span", { class: "dot", "aria-hidden": "true" }), text);
+  const lines =
+    syncing.length && !short
+      ? el("span", { class: "cache-lines" }, ...syncing.map((a) => el("span", {}, `${accountName(a.account)} ${a.foldersDone}/${a.foldersTotal} 폴더`)))
+      : "";
+  put(p, el("span", { class: "dot", "aria-hidden": "true" }), text, lines);
 }
 
 // ───────────── 검색 조건 ─────────────

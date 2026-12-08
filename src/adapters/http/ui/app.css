@@ -120,6 +120,9 @@ main { padding: 0; }
 #side-body { margin-top: 2px; }
 .cache-status { margin: 12px 4px 0; font-size: 12px; line-height: 1.4; color: var(--muted); }
 .cache-status:empty { display: none; }
+.cache-status { word-break: keep-all; }
+.cache-lines { display: block; margin: 2px 0 0 13px; font-variant-numeric: tabular-nums; }
+.cache-lines > span { display: block; }
 .cache-status .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; background: var(--ok); }
 .cache-status.syncing .dot { background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
 .cache-status.failed .dot { background: var(--danger); }

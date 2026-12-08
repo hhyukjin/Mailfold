@@ -33,10 +33,36 @@ async function start(opts: { ui?: boolean } = {}) {
   const post = (path: string, body: unknown, headers: Record<string, string> = { origin: base, "x-mailfold": "1" }) =>
     fetch(base + path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
   const json = async (r: Response | Promise<Response>) => (await r).json();
-  return { base, naver, post, json };
+  return { base, naver, gmail, service, post, json };
 }
 
 describe("웹 UI (로컬 모드)", () => {
+  it("/api/cache-status: 계정별 맞추기 상태 (idle → syncing → ready·failed)와 사이드바 상태 줄", async () => {
+    const { base, json, naver, gmail, service } = await start();
+    expect((await json(fetch(`${base}/api/cache-status`))).accounts).toEqual([
+      { account: "naver1", state: "idle", foldersDone: 0, foldersTotal: 0, added: 0 },
+      { account: "gmail2", state: "idle", foldersDone: 0, foldersTotal: 0, added: 0 },
+    ]);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    Object.assign(gmail, { warm: async () => (await gate, { added: 2, updated: 0, removed: 0 }), cacheSyncedAt: () => Date.UTC(2026, 11, 8, 3) });
+    Object.assign(naver, { warm: async () => { throw new Error("로그인 실패"); } });
+    const done = service.warmCache();
+    await new Promise((r) => setTimeout(r, 20));
+    const mid = await json(fetch(`${base}/api/cache-status`));
+    expect(mid.accounts[1]).toMatchObject({ account: "gmail2", state: "syncing", foldersDone: 0 });
+    release();
+    await done;
+    const end = await json(fetch(`${base}/api/cache-status`));
+    expect(end.accounts[0]).toMatchObject({ account: "naver1", state: "failed", error: expect.stringContaining("로그인 실패") });
+    expect(end.accounts[1]).toMatchObject({ account: "gmail2", state: "ready", added: 4, lastSyncedAt: "2026-12-08T03:00:00.000Z" });
+    expect(end.accounts[1].foldersDone).toBe(end.accounts[1].foldersTotal);
+    const html = await (await fetch(`${base}/ui`)).text();
+    const js = await (await fetch(`${base}/ui/app.js`)).text();
+    expect(html).toMatch(/id="cache-status"[^>]*aria-live="polite"/);
+    expect(js).toContain("/api/cache-status");
+  });
+
   it("/ui는 정적 파일을 보안 header와 함께 준다", async () => {
     const { base } = await start();
     const html = await fetch(`${base}/ui`);
