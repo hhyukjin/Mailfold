@@ -340,6 +340,7 @@ function showTab(name) {
   document.getElementById("tools").open = false;
   for (const s of document.querySelectorAll(".tab")) s.hidden = s.id !== `tab-${name}`;
   if (name === "jobs") loadJobs();
+  if (name === "accounts") loadAccountsAdmin();
   if (name === "mail" && state.stale) {
     state.stale = false;
     refresh().catch((e) => toast(e.message));
@@ -1516,6 +1517,414 @@ async function saveAccountSettings() {
   toast("계정 표시 설정을 저장했습니다.");
 }
 
+// ───────────── 계정 관리 (도구 메뉴) ─────────────
+// 계정 추가·수정·끄기·삭제. 비밀번호 칸 값은 이 화면에서만 쓰고 저장하거나 다시 보여 주지 않습니다.
+
+const STEP_LABELS = { address: "서버 주소 확인", imap: "받는 메일 서버(IMAP) 로그인", folders: "폴더·휴지통 확인", smtp: "보내는 메일 서버(SMTP) 로그인" };
+const STEP_ICON = { ok: "✓", warn: "!", fail: "✕", skip: "–", run: "…" };
+const STEP_TEXT = { ok: "성공", warn: "확인 필요", fail: "실패", skip: "건너뜀", run: "확인 중" };
+const SECURITY = { tls: "SSL/TLS", starttls: "STARTTLS" };
+const admin = { presets: [], accounts: [], store: null, editing: null, testedKey: "", baseKey: "", lastCheck: null, touched: new Set() };
+
+async function loadAccountsAdmin() {
+  try {
+    const [m, p] = await Promise.all([api("/api/accounts/manage"), admin.presets.length ? null : api("/api/account-presets")]);
+    if (p) admin.presets = p.presets;
+    admin.accounts = m.accounts;
+    admin.store = m.store;
+    renderAccountsAdmin();
+  } catch (e) {
+    toast(e.message, { ms: 10000 });
+  }
+}
+
+function renderAccountsAdmin() {
+  const s = admin.store;
+  put(
+    document.getElementById("accounts-store"),
+    s?.available ? `화면에서 추가한 계정의 비밀번호는 이 PC에 암호화해 저장합니다 (열쇠: ${s.keySourceDescription}). .env 파일 설정 계정은 그대로 둡니다.` : "이 실행 방식에서는 화면에서 계정을 추가할 수 없습니다.",
+    s?.warning ? el("span", { class: "warn-inline" }, ` ${s.warning}`) : null,
+  );
+  document.getElementById("account-add").disabled = !s?.available;
+  put(
+    document.getElementById("accounts-list"),
+    admin.accounts.length ? admin.accounts.map(accountCard) : el("li", { class: "plain muted" }, "아직 계정이 없습니다. 계정 추가를 눌러 메일 계정을 연결하세요."),
+  );
+}
+
+function accountCard(a) {
+  const env = a.origin === "env";
+  const actions = env
+    ? [el("p", { class: "muted acct-note" }, "파일 설정 계정은 여기서 바꾸지 않습니다. .env를 고친 뒤 Mailfold를 다시 시작하세요.")]
+    : [
+        el("button", { type: "button", class: "secondary", onclick: () => openAccountEdit(a) }, "수정"),
+        el("button", { type: "button", class: "secondary", "aria-pressed": a.disabled ? "false" : "true", onclick: (e) => guard(e.currentTarget, () => toggleAccount(a)) }, a.disabled ? "켜기" : "끄기"),
+        el("button", { type: "button", class: "secondary", onclick: () => removeAccount(a) }, "삭제"),
+      ];
+  return el(
+    "li",
+    { class: `acct-card ${accountColor(a.id)}`, "data-account": a.id },
+    el(
+      "div",
+      { class: "acct-card-main" },
+      el("div", { class: "acct-card-title" }, el("span", { class: "acct-name" }, accountName(a.id)), el("span", { class: "acct-email" }, a.email)),
+      el("div", { class: "acct-card-meta muted" }, `ID ${a.id} · ${a.label} · 받는 서버 ${a.imap.host}:${a.imap.port} (${SECURITY[a.imap.security]}) · 보내는 서버 ${a.smtp.host}:${a.smtp.port}`),
+      el(
+        "div",
+        { class: "acct-badges" },
+        el("span", { class: "badge" }, env ? "파일 설정 (.env)" : "화면에서 추가"),
+        !env && a.disabled ? el("span", { class: "badge off" }, "꺼짐: 메일 목록·검색에서 빠짐") : null,
+        a.allowPrivateHost ? el("span", { class: "badge" }, "내부망 서버 허용") : null,
+        a.folders?.trash ? el("span", { class: "badge" }, `휴지통: ${a.folders.trash}`) : null,
+      ),
+    ),
+    el("div", { class: "acct-card-actions" }, actions),
+  );
+}
+
+async function toggleAccount(a) {
+  await api("/api/accounts/update", { id: a.id, disabled: !a.disabled });
+  toast(a.disabled ? `${a.id} 계정을 켰습니다.` : `${a.id} 계정을 껐습니다. 저장된 설정은 그대로입니다.`);
+  await refreshAccountsEverywhere();
+}
+
+async function removeAccount(a) {
+  const input = el("input", { id: "remove-confirm", autocomplete: "off", spellcheck: "false", "aria-describedby": "remove-confirm-hint" });
+  const ok = document.getElementById("confirm-ok");
+  const p = confirmDialog(
+    [
+      `${accountName(a.id)} (${a.email}) 계정을 지울까요?`,
+      "메일 서버의 메일은 지우지 않습니다. 이 PC에 저장한 비밀번호, 메일 목록 cache, 닉네임·색 설정을 지웁니다. 작업 기록은 남습니다.",
+      `지운 계정의 ID(${a.id})는 다시 쓸 수 없습니다. 같은 메일 계정을 다시 연결하려면 새 ID로 추가하세요.`,
+      el("label", { class: "field confirm-field" }, el("span", { id: "remove-confirm-hint" }, `확인을 위해 계정 ID ${a.id}를 적어 주세요`), input),
+    ],
+    "계정 삭제",
+  );
+  ok.disabled = true;
+  input.addEventListener("input", () => (ok.disabled = input.value.trim() !== a.id));
+  input.focus();
+  const yes = await p;
+  ok.disabled = false;
+  if (!yes || input.value.trim() !== a.id) return;
+  await guard(null, async () => {
+    await api("/api/accounts/remove", { id: a.id, confirm: a.id });
+    toast(`${a.id} 계정을 지웠습니다.`);
+    await refreshAccountsEverywhere();
+  });
+}
+
+/** 계정이 바뀐 뒤: 계정 목록·닉네임·사이드바·검색 칸의 계정 선택을 새로 읽고, 메일 화면은 돌아갈 때 새로 고침 */
+async function refreshAccountsEverywhere() {
+  state.accounts = (await api("/api/accounts")).accounts;
+  await loadDisplay();
+  syncAccountSelects();
+  state.folders = {};
+  state.stale = true;
+  await Promise.all([loadSidebar(), loadAccountsAdmin()]);
+  void pollCacheStatus();
+}
+
+function syncAccountSelects() {
+  for (const sel of document.querySelectorAll('select[name="account"]')) {
+    const keep = sel.value;
+    put(sel, el("option", { value: "" }, "모든 계정"), state.accounts.map((a) => el("option", { value: a.id }, accountName(a.id) === a.id ? a.id : `${accountName(a.id)} (${a.id})`)));
+    sel.value = state.accounts.some((a) => a.id === keep) ? keep : "";
+  }
+}
+
+// ── 추가·수정 창 ──
+
+const $ = (id) => document.getElementById(id);
+function field(label, input, hint, cls = "") {
+  return el("label", { class: `field ${cls}` }, el("span", {}, label), input, hint ? el("span", { class: "hint muted" }, hint) : null);
+}
+function serverRow(kind, s) {
+  const name = kind === "imap" ? "받는 메일 서버 (IMAP)" : "보내는 메일 서버 (SMTP)";
+  return el(
+    "fieldset",
+    { class: "server-row" },
+    el("legend", {}, name),
+    field("서버 주소", el("input", { id: `${kind}-host`, value: s?.host ?? "", required: true, autocomplete: "off", spellcheck: "false", inputmode: "url" })),
+    field("포트", el("input", { id: `${kind}-port`, value: s?.port ?? "", required: true, inputmode: "numeric", pattern: "[0-9]{1,5}" })),
+    field(
+      "보안",
+      el("select", { id: `${kind}-security` }, el("option", { value: "tls" }, SECURITY.tls), el("option", { value: "starttls" }, SECURITY.starttls)),
+    ),
+  );
+}
+
+function openAccountEdit(existing) {
+  const edit = !!existing;
+  admin.editing = existing ?? null;
+  admin.testedKey = "";
+  admin.lastCheck = null;
+  admin.touched = new Set();
+  $("account-edit-title").textContent = edit ? `계정 수정: ${existing.id}` : "계정 추가";
+  const presets = admin.presets;
+  const chooser = edit
+    ? el("p", { class: "muted" }, `${existing.label} · ${existing.email} (서비스와 이메일·ID는 바꿀 수 없습니다)`)
+    : el(
+        "fieldset",
+        { class: "preset-choice" },
+        el("legend", {}, "메일 서비스"),
+        el(
+          "div",
+          { class: "preset-options" },
+          [...presets, { id: "custom", label: "직접 입력" }].map((p, i) =>
+            el("label", {}, el("input", { type: "radio", name: "preset", value: p.id, checked: i === 0 }), p.label),
+          ),
+        ),
+      );
+  const pw = el("input", { id: "acct-password", type: "password", autocomplete: "new-password", spellcheck: "false", ...(edit ? { placeholder: "바꾸지 않으려면 비워 두세요" } : { required: true }) });
+  const reveal = el("button", { type: "button", class: "secondary", "aria-pressed": "false", "aria-controls": "acct-password" }, "보기");
+  reveal.addEventListener("click", () => {
+    const show = pw.type === "password";
+    pw.type = show ? "text" : "password";
+    reveal.setAttribute("aria-pressed", String(show));
+    reveal.textContent = show ? "숨기기" : "보기";
+  });
+  const servers = el(
+    "details",
+    { class: "servers", id: "acct-servers" },
+    el("summary", {}, "서버 설정"),
+    serverRow("imap", existing?.imap),
+    serverRow("smtp", existing?.smtp),
+    el(
+      "label",
+      { class: "check-row" },
+      el("input", { type: "checkbox", id: "acct-private", checked: !!existing?.allowPrivateHost }),
+      el("span", {}, "내부망 서버 허용", el("span", { class: "muted block" }, "이 PC나 집·회사 내부망(사설 IP)의 메일 서버에 연결합니다. 사내 메일 서버가 아니면 켜지 마세요.")),
+    ),
+  );
+  put(
+    $("account-edit-body"),
+    chooser,
+    el("p", { id: "acct-help", class: "muted help-text" }),
+    el("p", { id: "acct-caution", class: "warn", hidden: true }),
+    el(
+      "div",
+      { class: "form-grid" },
+      field("이메일 주소", el("input", { id: "acct-email", type: "email", required: true, autocomplete: "off", spellcheck: "false", value: existing?.email ?? "", disabled: edit }), null, "wide"),
+      field("로그인 아이디", el("input", { id: "acct-login", required: true, autocomplete: "off", spellcheck: "false", value: existing?.login ?? "" }), "서비스에 따라 이메일 전체 또는 @ 앞 아이디"),
+      el("label", { class: "field" }, el("span", {}, "앱 비밀번호"), el("div", { class: "pw-row" }, pw, reveal), el("span", { class: "hint muted" }, "일반 로그인 비밀번호가 아니라 메일 서비스에서 만든 앱 비밀번호")),
+      field("계정 ID", el("input", { id: "acct-id", required: true, autocomplete: "off", spellcheck: "false", pattern: "[a-z][a-z0-9]{1,19}", maxlength: "20", value: existing?.id ?? "", disabled: edit }), "영문 소문자로 시작, 소문자·숫자 2~20자. 만든 뒤 바꿀 수 없음"),
+      field("별칭 (선택)", el("input", { id: "acct-alias", maxlength: "40", autocomplete: "off", value: existing?.alias ?? "" }), "Claude에게 이 이름으로 계정을 말할 수 있음"),
+      el("div", { class: "wide", id: "acct-trash-wrap", hidden: !existing?.folders?.trash }, field("휴지통 폴더", el("select", { id: "acct-trash" }, existing?.folders?.trash ? el("option", { value: existing.folders.trash }, existing.folders.trash) : null), "서버가 휴지통을 알려 주지 않아 직접 고릅니다. 고르기 전에는 휴지통 보내기를 하지 않습니다.")),
+    ),
+    servers,
+    el("ol", { id: "acct-steps", class: "check-steps", "aria-live": "polite", "aria-label": "연결 테스트 결과" }),
+    el("p", { id: "acct-error", class: "form-error", role: "alert" }),
+  );
+  if (edit) {
+    $("imap-security").value = existing.imap.security;
+    $("smtp-security").value = existing.smtp.security;
+    applyPresetHelp(existing.preset);
+  } else applyPreset(presets[0]?.id ?? "custom");
+  admin.baseKey = edit ? connKey(formValues()) : "";
+  admin.baseAll = edit ? JSON.stringify(formValues()) : "";
+  updateSaveState();
+  openModal($("account-edit"));
+  (edit ? $("acct-password") : $("account-edit-body").querySelector("input[name=preset]:checked"))?.focus();
+}
+
+function currentPreset() {
+  return admin.editing?.preset ?? $("account-edit-body").querySelector("input[name=preset]:checked")?.value ?? "custom";
+}
+
+function applyPresetHelp(id) {
+  const p = admin.presets.find((x) => x.id === id);
+  $("acct-help").textContent = p ? p.help : "메일 서비스의 IMAP·SMTP 서버 주소와 포트, 보안 방식을 서비스 안내에서 확인해 넣으세요. 암호화 없는 연결은 지원하지 않습니다.";
+  const c = $("acct-caution");
+  c.textContent = p?.caution ?? "";
+  c.hidden = !p?.caution;
+}
+
+async function applyPreset(id) {
+  const p = admin.presets.find((x) => x.id === id);
+  applyPresetHelp(id);
+  for (const kind of ["imap", "smtp"]) {
+    $(`${kind}-host`).value = p ? p[kind].host : "";
+    $(`${kind}-port`).value = p ? p[kind].port : kind === "imap" ? 993 : 465;
+    $(`${kind}-security`).value = p ? p[kind].security : "tls";
+  }
+  $("acct-servers").open = !p; // 직접 입력이면 서버 칸을 펼쳐 둠
+  fillLogin();
+  if (!admin.touched.has("acct-id")) {
+    try {
+      $("acct-id").value = (await api(`/api/accounts/suggest-id?preset=${encodeURIComponent(id)}`)).id;
+    } catch {
+      /* 제안을 못 받으면 비워 둠 */
+    }
+  }
+  invalidate();
+}
+
+function fillLogin() {
+  if (admin.editing || admin.touched.has("acct-login")) return;
+  const p = admin.presets.find((x) => x.id === currentPreset());
+  const email = $("acct-email").value.trim();
+  $("acct-login").value = p?.login === "localpart" ? email.split("@")[0] : email;
+}
+
+function formValues() {
+  const v = (id) => $(id).value.trim();
+  const server = (k) => ({ host: v(`${k}-host`), port: Number(v(`${k}-port`)), security: $(`${k}-security`).value });
+  const trash = $("acct-trash-wrap").hidden ? "" : $("acct-trash").value;
+  return {
+    ...(admin.editing ? { id: admin.editing.id } : { id: v("acct-id") }),
+    preset: currentPreset(),
+    email: admin.editing?.email ?? v("acct-email"),
+    login: v("acct-login"),
+    password: $("acct-password").value,
+    imap: server("imap"),
+    smtp: server("smtp"),
+    alias: v("acct-alias"),
+    allowPrivateHost: $("acct-private").checked,
+    ...(trash ? { folders: { trash } } : {}),
+  };
+}
+/** 연결에 관한 값 (바뀌면 다시 시험해야 저장) */
+const connKey = (x) => JSON.stringify([x.preset, x.email, x.login, x.password, x.imap, x.smtp, x.allowPrivateHost, x.folders?.trash ?? ""]);
+
+function invalidate() {
+  const key = connKey(formValues());
+  if (admin.lastCheck && key !== admin.testedKey) {
+    admin.lastCheck = null;
+    put($("acct-steps"), el("li", { class: "muted" }, "설정이 바뀌어 연결 테스트를 다시 해야 저장할 수 있습니다."));
+  }
+  updateSaveState();
+}
+
+function updateSaveState() {
+  const x = formValues();
+  const key = connKey(x);
+  const tested = admin.lastCheck?.ok && key === admin.testedKey;
+  // 수정: 바뀐 것이 없으면 저장할 것도 없음. 연결에 관한 칸이 그대로면 시험 없이 저장 (별칭 등)
+  const changed = !admin.editing || JSON.stringify(x) !== admin.baseAll;
+  const unchangedConn = !!admin.editing && key === admin.baseKey;
+  $("account-save").disabled = !(changed && (unchangedConn || tested));
+}
+
+function renderSteps(steps) {
+  put(
+    $("acct-steps"),
+    steps.map((s) =>
+      el(
+        "li",
+        { class: `step step-${s.status}` },
+        el("span", { class: "step-icon", "aria-hidden": "true" }, STEP_ICON[s.status]),
+        el("span", { class: "step-label" }, STEP_LABELS[s.id]),
+        el("span", { class: "step-state" }, STEP_TEXT[s.status]),
+        s.message ? el("p", { class: "step-msg" }, s.message) : null,
+      ),
+    ),
+  );
+}
+
+/** 입력 칸 기본 검사 (서버도 다시 검사) */
+function formProblem(x) {
+  if (!admin.editing && !/^[a-z][a-z0-9]{1,19}$/.test(x.id)) return ["acct-id", "계정 ID는 영문 소문자로 시작하고 소문자·숫자 2~20자입니다."];
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x.email)) return ["acct-email", "이메일 주소를 확인해 주세요."];
+  if (!x.login) return ["acct-login", "로그인 아이디를 넣어 주세요."];
+  if (!admin.editing && !x.password) return ["acct-password", "앱 비밀번호를 넣어 주세요."];
+  for (const k of ["imap", "smtp"]) {
+    if (!x[k].host) return [`${k}-host`, "서버 주소를 넣어 주세요."];
+    if (!(x[k].port >= 1 && x[k].port <= 65535)) return [`${k}-port`, "포트는 1~65535 숫자입니다."];
+  }
+  return null;
+}
+function showProblem(p) {
+  $("acct-error").textContent = p ? p[1] : "";
+  for (const i of $("account-edit-body").querySelectorAll("[aria-invalid]")) i.removeAttribute("aria-invalid");
+  if (!p) return false;
+  const input = $(p[0]);
+  if (input.closest("details")) input.closest("details").open = true;
+  input.setAttribute("aria-invalid", "true");
+  input.focus();
+  return true;
+}
+
+async function testAccount() {
+  const x = formValues();
+  if (showProblem(formProblem(x))) return;
+  const body = { ...x };
+  if (!body.password) delete body.password; // 수정할 때 비우면 저장된 비밀번호로 시험
+  if (!body.alias) delete body.alias;
+  renderSteps(Object.keys(STEP_LABELS).map((id) => ({ id, status: "run" })));
+  const r = await api("/api/accounts/test", body);
+  admin.lastCheck = r;
+  admin.testedKey = connKey(x);
+  renderSteps(r.steps);
+  $("acct-steps").scrollIntoView({ block: "nearest" });
+  if (r.privateHost) {
+    $("acct-servers").open = true;
+    $("acct-private").focus();
+  }
+  if (r.folders?.length && !r.trash) {
+    $("acct-trash-wrap").hidden = false;
+    const sel = $("acct-trash");
+    put(sel, el("option", { value: "" }, "고르세요"), r.folders.map((f) => el("option", { value: f }, f)));
+    if (r.trashCandidate) sel.value = r.trashCandidate;
+    $("acct-error").textContent = r.trashCandidate ? `휴지통 후보 "${r.trashCandidate}"를 골라 두었습니다. 맞으면 연결 테스트를 한 번 더 눌러 주세요.` : "휴지통으로 쓸 폴더를 고른 뒤 연결 테스트를 한 번 더 눌러 주세요.";
+  } else $("acct-error").textContent = r.ok ? "" : "실패한 단계를 고친 뒤 다시 시험해 주세요.";
+  updateSaveState();
+}
+
+async function saveAccount() {
+  const x = formValues();
+  if (showProblem(formProblem(x))) return;
+  if (admin.editing) {
+    const a = admin.editing;
+    const patch = { id: a.id };
+    if (x.login !== a.login) patch.login = x.login;
+    if (x.password) patch.password = x.password;
+    if (JSON.stringify(x.imap) !== JSON.stringify(a.imap)) patch.imap = x.imap;
+    if (JSON.stringify(x.smtp) !== JSON.stringify(a.smtp)) patch.smtp = x.smtp;
+    if (x.allowPrivateHost !== !!a.allowPrivateHost) patch.allowPrivateHost = x.allowPrivateHost;
+    if ((x.folders?.trash ?? "") !== (a.folders?.trash ?? "")) patch.folders = x.folders ?? null;
+    if (x.alias !== (a.alias ?? "")) patch.alias = x.alias || null;
+    if (Object.keys(patch).length === 1) return void $("account-edit").close("cancel");
+    await api("/api/accounts/update", patch);
+    toast(`${a.id} 계정 설정을 저장했습니다.`);
+  } else {
+    const body = { ...x };
+    if (!body.alias) delete body.alias;
+    await api("/api/accounts/add", body);
+    toast(`${x.id} 계정을 추가했습니다. 메일 목록을 불러오는 중입니다.`, { ms: 8000 });
+  }
+  $("acct-password").value = "";
+  $("account-edit").close("saved");
+  await refreshAccountsEverywhere();
+}
+
+function initAccountAdmin() {
+  $("account-add").addEventListener("click", () => openAccountEdit());
+  $("account-edit-cancel").addEventListener("click", () => $("account-edit").close("cancel"));
+  $("account-test").addEventListener("click", (e) => guard(e.currentTarget, testAccount));
+  const form = $("account-edit-form");
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (!$("account-save").disabled) guard($("account-save"), saveAccount);
+  });
+  form.addEventListener("input", (e) => {
+    const t = e.target;
+    if (!(t instanceof HTMLElement)) return;
+    if (t.id) admin.touched.add(t.id);
+    if (t.id === "acct-email") fillLogin();
+    invalidate();
+  });
+  form.addEventListener("change", (e) => {
+    const t = e.target;
+    if (t instanceof HTMLInputElement && t.name === "preset") void applyPreset(t.value);
+    else invalidate();
+  });
+  // 닫으면 비밀번호 칸을 비움 (다음에 열 때 남지 않게)
+  $("account-edit").addEventListener("close", () => {
+    const pw = document.getElementById("acct-password");
+    if (pw) pw.value = "";
+  });
+}
+
 // ───────────── 시작 ─────────────
 
 async function main() {
@@ -1529,6 +1938,7 @@ async function main() {
   for (const b of document.querySelectorAll("[data-theme-choice]")) b.addEventListener("click", () => setTheme(b.dataset.themeChoice));
   setTheme(recall(THEME_KEY) ?? "auto", { save: false });
   document.getElementById("open-account-settings").addEventListener("click", openAccountSettings);
+  initAccountAdmin();
   document.addEventListener("pointerdown", (e) => {
     if (!(e.target instanceof Element && e.target.closest(".color-pick"))) closeColorPickers();
   });

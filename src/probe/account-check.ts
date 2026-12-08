@@ -32,6 +32,8 @@ export interface AccountCheck {
   trash?: string;
   /** 휴지통을 못 찾았을 때 고를 수 있게 보여 줄 폴더 이름들 (최대 200) */
   folders?: string[];
+  /** 이름으로 보아 휴지통일 것 같은 폴더 (화면이 미리 골라 둠, 사용자가 확인해야 저장) */
+  trashCandidate?: string;
 }
 
 export interface CheckOptions {
@@ -82,6 +84,7 @@ export async function checkAccount(account: AccountConfig, opts: CheckOptions = 
       } catch (e) {
         if (!(e instanceof TrashNotFoundError)) throw e;
         out.folders = classified.filter((f) => f.selectable).map((f) => f.path).slice(0, 200);
+        if (e.candidate) out.trashCandidate = e.candidate;
         steps.push({
           id: "folders",
           status: "warn",

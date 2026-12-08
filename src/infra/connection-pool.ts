@@ -29,6 +29,8 @@ interface Entry {
   client?: ImapFlow;
   queue: Promise<unknown>;
   idleTimer?: NodeJS.Timeout;
+  /** 풀에서 빠진 칸 (계정 삭제·변경, 풀 닫기). 하던 작업이 끝나면 연결을 닫습니다. */
+  detached?: boolean;
 }
 
 export class ConnectionPool {
@@ -66,12 +68,14 @@ export class ConnectionPool {
     const e = this.entries.get(accountId);
     if (!e) return;
     this.entries.delete(accountId);
+    e.detached = true;
     await e.queue;
     await this.dispose(e);
   }
 
   async closeAll(): Promise<void> {
     this.closed = true;
+    for (const e of this.entries.values()) e.detached = true;
     await Promise.allSettled([...this.entries.values()].map((e) => this.dispose(e)));
     this.entries.clear();
   }
@@ -103,7 +107,8 @@ export class ConnectionPool {
     } catch (e) {
       throw classifyImapError(account, e);
     } finally {
-      if (!this.closed) {
+      if (this.closed || entry.detached) void this.dispose(entry); // 닫는 동안 끝난 작업의 연결이 남지 않게
+      else {
         entry.idleTimer = setTimeout(() => void this.dispose(entry), this.idleMs);
         entry.idleTimer.unref?.();
       }

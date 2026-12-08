@@ -197,7 +197,7 @@ describe("웹 UI (로컬 모드)", () => {
     expect(js).toContain('import { moveIndex } from "/ui/listnav.js"');
     expect(js).toContain('"aria-haspopup": "listbox"');
     expect(js).toContain('role: "option"');
-    expect(js).not.toContain('type: "radio"');
+    expect(js.slice(js.indexOf("function colorPicker"), js.indexOf("function closeColorPickers"))).not.toContain('type: "radio"'); // 색은 라디오가 아닌 팝오버 목록
     // 3. 좌우 분할: 왼쪽 목록은 페이지와 함께, 오른쪽 본문 창은 선택 막대 아래에 붙어 제 안에서 스크롤
     //    (제목·버튼·본문 한 덩어리: 원본 모양 iframe은 내용 높이로 늘려 iframe만 따로 스크롤하지 않음)
     const detailRule = css.match(/\.detail \{[^}]*\}/)![0];
@@ -389,5 +389,17 @@ describe("웹 UI (로컬 모드)", () => {
     const { base } = await start({ ui: false });
     expect((await fetch(`${base}/ui`)).status).toBe(404);
     expect((await fetch(`${base}/api/accounts`)).status).toBe(404);
+  });
+});
+
+describe("웹 UI: 계정 관리 화면", () => {
+  it("도구 메뉴에 계정 관리가 있고, 계정 관리자가 없는 실행 방식에서는 그 API가 404", async () => {
+    const { base } = await start();
+    const html = await (await fetch(`${base}/ui`)).text();
+    expect(html).toContain('data-tab="accounts"');
+    expect(html).toContain('id="account-edit"');
+    const js = await (await fetch(`${base}/ui/app.js`)).text();
+    expect(js).toContain('autocomplete: "new-password"');
+    expect((await fetch(`${base}/api/accounts/manage`)).status).toBe(404);
   });
 });

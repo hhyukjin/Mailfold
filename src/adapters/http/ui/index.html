@@ -20,6 +20,7 @@
       <summary>도구</summary>
       <div class="tools-menu">
         <button data-tab="stats">통계</button>
+        <button data-tab="accounts">계정 관리</button>
         <button id="open-account-settings" type="button">계정 표시 설정</button>
         <div class="menu-group" role="group" aria-labelledby="theme-label">
           <span id="theme-label" class="menu-label">화면 밝기</span>
@@ -72,6 +73,18 @@
     </table>
   </section>
 
+  <section id="tab-accounts" class="tab accounts-tab" hidden aria-labelledby="accounts-title">
+    <div class="accounts-head">
+      <div>
+        <h2 id="accounts-title">계정 관리</h2>
+        <p class="muted">메일 계정을 추가·수정·삭제합니다. 바꾸면 다시 시작하지 않아도 곧바로 반영됩니다 (Claude Desktop의 Mailfold도 몇 초 안에 따라옵니다).</p>
+      </div>
+      <button id="account-add" type="button">계정 추가</button>
+    </div>
+    <p id="accounts-store" class="muted"></p>
+    <ul id="accounts-list" class="acct-cards" aria-label="메일 계정"></ul>
+  </section>
+
   <section id="tab-jobs" class="tab" hidden>
     <p class="muted">Mailfold를 켠 뒤 한 작업입니다. 되돌리기를 누르면 원래 폴더와 읽음·별표 표시로 돌아갑니다 (휴지통에서 꺼낸 메일은 받은편지함으로).</p>
     <ul id="jobs" class="list"></ul>
@@ -94,6 +107,17 @@
     <menu>
       <button value="cancel" class="secondary">닫기</button>
       <button value="save" id="account-settings-save">저장</button>
+    </menu>
+  </form>
+</dialog>
+<dialog id="account-edit" aria-labelledby="account-edit-title">
+  <form id="account-edit-form" novalidate>
+    <h2 id="account-edit-title">계정 추가</h2>
+    <div id="account-edit-body"></div>
+    <menu>
+      <button type="button" value="cancel" class="secondary" id="account-edit-cancel">취소</button>
+      <button type="button" class="secondary" id="account-test">연결 테스트</button>
+      <button type="submit" id="account-save" disabled>저장</button>
     </menu>
   </form>
 </dialog>

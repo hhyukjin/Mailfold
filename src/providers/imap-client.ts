@@ -52,7 +52,7 @@ export function explainMailError(account: AccountConfig, e: unknown): string {
             (account.origin === "store"
               ? "로그인 아이디 칸에는 이메일 전체가 아니라 @ 앞 아이디만 넣어야 할 수도 있습니다."
               : "로그인 아이디가 이메일 전체가 아니라 아이디만이어야 할 수도 있습니다 (.env의 <계정ID>_LOGIN, 예: NAVER1_LOGIN).")
-          : (LOGIN_HINTS[account.provider] ?? "아이디와 비밀번호(앱 비밀번호)를 확인하세요. 메일 서비스 설정에서 IMAP 사용을 켜야 할 수도 있습니다.");
+          : (LOGIN_HINTS[account.provider] ?? "아이디와 비밀번호(앱 비밀번호)를 확인하세요. 메일 서비스 설정에서 IMAP·SMTP 사용을 켜야 할 수도 있습니다.");
     return `로그인 실패: ${hint}${server}`;
   }
   const msg = err.message ?? "";
