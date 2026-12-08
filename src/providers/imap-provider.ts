@@ -59,6 +59,7 @@ export class ImapProvider implements MailProvider {
     this.account = {
       id: config.id,
       ...(config.alias ? { alias: config.alias } : {}),
+      ...(config.name ? { name: config.name } : {}),
       provider: config.provider,
       providerLabel: config.providerLabel,
       strategy: config.strategy,

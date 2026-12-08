@@ -12,6 +12,8 @@ export type ProviderStrategy = "gmail" | "imap";
 export interface AccountInfo {
   id: AccountId;
   alias?: string;
+  /** 설정의 표시 이름 (NAME). 웹 UI 닉네임 기본값에 씁니다. */
+  name?: string;
   provider: string;
   providerLabel: string;
   strategy: ProviderStrategy;

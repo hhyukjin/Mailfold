@@ -10,6 +10,7 @@ import { z } from "zod";
 import { MAX_PLAN_MESSAGES, type BulkService, type Job, type Plan } from "../../core/bulk.js";
 import { asMailfoldError, validationError } from "../../core/errors.js";
 import { MAX_UPDATE_IDS, type MailService } from "../../core/mail-service.js";
+import { UiSettings } from "./ui-settings.js";
 
 export const CSRF_HEADER = "x-mailfold";
 
@@ -28,7 +29,7 @@ const schemas = {
 
 type Handler = (body: unknown, url: URL) => Promise<unknown> | unknown;
 
-export function createApi(service: MailService, bulk: BulkService) {
+export function createApi(service: MailService, bulk: BulkService, settings: UiSettings = new UiSettings(() => service.listAccounts())) {
   const parse = <T>(schema: z.ZodType<T>, body: unknown): T => {
     const r = schema.safeParse(body ?? {});
     if (!r.success) throw validationError(`입력이 올바르지 않습니다: ${r.error.issues.map((i) => `${i.path.join(".") || "(전체)"} ${i.message}`).join(", ")}`);
@@ -47,6 +48,7 @@ export function createApi(service: MailService, bulk: BulkService) {
     "/api/message": (_b, url) => service.getMessage(url.searchParams.get("id") ?? "", { maxChars: 20_000 }),
     "/api/jobs": () => ({ jobs: bulk.listJobs().map(presentJob) }),
     "/api/job": (_b, url) => presentJob(bulk.getJob(url.searchParams.get("id") ?? "")),
+    "/api/ui-settings": () => settings.get(),
   };
   const post: Record<string, Handler> = {
     "/api/search": (b) => {
@@ -80,6 +82,8 @@ export function createApi(service: MailService, bulk: BulkService) {
       const x = parse(schemas.apply, b);
       return presentJob(await bulk.apply(x.planId, x.fingerprint));
     },
+    // 계정 닉네임·색 (data/ui-settings.json). 색은 팔레트 id만 받습니다.
+    "/api/ui-settings": (b) => settings.update(b),
     "/api/undo": async (b) => {
       const x = parse(schemas.undo, b);
       return presentJob(await bulk.undo(x.jobId));

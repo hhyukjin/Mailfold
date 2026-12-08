@@ -6,7 +6,8 @@
  *           (OAuth 로그인 필수. 먼저 npm run auth:setup으로 소유자 비밀번호·OTP를 만들어 둡니다.)
  *           server는 그대로 127.0.0.1에만 열고, cloudflared가 그 주소로 전달합니다.
  */
-import { createApp } from "../../app.js";
+import { resolve } from "node:path";
+import { createApp, defaultRoot } from "../../app.js";
 import { loadOwner } from "./auth/owner.js";
 import { authDbPath, ownerPath } from "./auth/paths.js";
 import { MailfoldOAuthProvider } from "./auth/provider.js";
@@ -36,7 +37,8 @@ async function main() {
   }
 
   const app = await createApp();
-  const server = createHttpServer(app.service, { bulk: app.bulk, ...(auth ? { auth } : {}) });
+  const uiSettingsPath = process.env.MAILFOLD_UI_SETTINGS ?? resolve(defaultRoot(), "data", "ui-settings.json");
+  const server = createHttpServer(app.service, { bulk: app.bulk, uiSettingsPath, ...(auth ? { auth } : {}) });
   server.listen(port, "127.0.0.1", () => {
     const n = app.service.listAccounts().length;
     if (auth) {
