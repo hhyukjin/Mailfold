@@ -154,6 +154,33 @@ describe("웹 UI (로컬 모드)", () => {
     expect(js).not.toContain('"/api/plan"');
   });
 
+  it("대화 상자는 뒤 화면 스크롤을 잠그고, 색은 팝오버 목록, 본문 창은 선택 막대 아래, 접기 버튼은 아이콘만", async () => {
+    const { base } = await start();
+    const get = async (p: string) => (await fetch(base + p)).text();
+    const [html, js, css, nav] = await Promise.all([get("/ui"), get("/ui/app.js"), get("/ui/app.css"), fetch(`${base}/ui/listnav.js`)]);
+    // 1. 모든 대화 상자는 openModal로 열어 html.modal-open (뒤 화면 스크롤 잠금), 닫히면 해제
+    expect(js.match(/\.showModal\(\)/g)).toHaveLength(1);
+    expect(js.match(/openModal\(/g)!.length).toBeGreaterThanOrEqual(4); // 정의 + 확인·도움말·계정 표시 설정
+    expect(js).toContain('classList.remove("modal-open")');
+    expect(css).toContain("html.modal-open { overflow: hidden; }");
+    expect(css).toMatch(/dialog \{[^}]*overscroll-behavior: contain/);
+    // 2. 색: 버튼 하나 + listbox 팝오버 (화살표 이동은 listnav.js)
+    expect(nav.status).toBe(200);
+    expect(nav.headers.get("content-type")).toContain("text/javascript");
+    expect(js).toContain('import { moveIndex } from "/ui/listnav.js"');
+    expect(js).toContain('"aria-haspopup": "listbox"');
+    expect(js).toContain('role: "option"');
+    expect(js).not.toContain('type: "radio"');
+    // 3. 본문 창: 붙는 위치는 선택 막대 높이로(--stick-top), 높이는 화면 아래까지
+    expect(css).toMatch(/\.detail \{[^}]*top: var\(--stick-top/);
+    expect(css).toContain("scroll-padding-top: var(--stick-top");
+    expect(js).toContain("function fitDetail()");
+    // 4. 접기 버튼: 글자 없이 아이콘, 이름은 aria-label로
+    expect(html).toMatch(/<button id="side-collapse"[^>]*aria-label="사이드바 접기"/);
+    expect(html).not.toContain("side-collapse-text");
+    expect(html).not.toMatch(/>접기</);
+  });
+
   it("쪽 넘김: cursor로 쪽마다 읽은 것 = 한 번에 읽은 것, 먼 쪽은 큰 걸음으로 건너뛰어도 같다", async () => {
     const { post, json } = await start();
     const filter = { folders: ["INBOX"] };

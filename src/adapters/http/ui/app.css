@@ -101,6 +101,8 @@ nav#tabs > button[aria-current="page"] { color: var(--ink); font-weight: 600; bo
 .help-open:hover { color: var(--ink); }
 
 /* ── 화면 틀 ── */
+/* 키보드 이동·scrollIntoView가 위에 붙은 메뉴·선택 막대 밑으로 들어가지 않게 (--stick-top은 app.js가 막대 높이로 정함) */
+html { scroll-padding-top: var(--stick-top, 108px); }
 main { padding: 0; }
 .tab:not(.mail-layout) { padding: 16px 20px; max-width: 1200px; margin: 0 auto; }
 .view-title { font-size: 18px; font-weight: 600; margin: 0 0 8px; }
@@ -111,7 +113,8 @@ main { padding: 0; }
 
 /* ── 사이드바 ── */
 .sidebar { position: sticky; top: 48px; height: calc(100vh - 48px); overflow: auto; background: var(--panel); border-right: 1px solid var(--line); padding: 12px; }
-.side-collapse { display: flex; align-items: center; gap: 6px; margin-left: auto; background: none; border: 0; color: var(--muted); font-size: 13px; font-weight: 400; padding: 0 8px; }
+/* 접기·펼치기 버튼: 아이콘만, 44×32. 펼침(안쪽 여백 12+12)과 접힘(8+16) 모두 사이드바 왼쪽에서 24px → 눌러도 자리가 그대로 */
+.side-collapse { display: flex; align-items: center; justify-content: center; width: 44px; min-height: 32px; height: 32px; margin: 0 0 0 12px; background: none; border: 0; color: var(--muted); font-weight: 400; padding: 0; }
 .side-collapse:hover { color: var(--ink); background: var(--soft); }
 .side-collapse-icon { font-size: 15px; line-height: 1; }
 #side-body { margin-top: 2px; }
@@ -140,7 +143,7 @@ main { padding: 0; }
 .side-folders li.muted { padding: 6px 0; }
 .side-note { font-size: 12px; color: var(--muted); padding: 0 0 6px 8px; line-height: 1.35; }
 .side-collapsed .sidebar { padding: 8px; }
-.side-collapsed .side-collapse { margin: 0 auto; }
+.side-collapsed .side-collapse { margin: 4px 0 0 16px; }
 .side-minis { display: flex; flex-direction: column; gap: 4px; }
 .side-mini { display: flex; align-items: stretch; gap: 0; width: 100%; min-height: 52px; padding: 0; background: none; border: 0; border-radius: var(--radius); color: var(--ink); font-weight: 400; overflow: hidden; }
 .side-mini:hover { background: var(--soft); }
@@ -230,7 +233,7 @@ main { padding: 0; }
 .kbd-hint { font-size: 12px; margin: 0 0 8px; }
 
 /* ── 본문 ── */
-.detail { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; position: sticky; top: 60px; max-height: calc(100vh - 76px); overflow: auto; }
+.detail { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; position: sticky; top: var(--stick-top, 108px); max-height: calc(100vh - var(--stick-top, 108px) - 12px); overflow: auto; } /* 높이는 app.js fitDetail이 위치에 맞춰 다시 정함 */
 .detail h2 { font-size: 18px; font-weight: 600; margin: 0 0 6px; }
 .detail-head { display: flex; gap: 8px; align-items: start; justify-content: space-between; }
 .detail .close { min-width: 32px; color: var(--muted); }
@@ -243,7 +246,9 @@ main { padding: 0; }
 #toast-actions:empty { display: none; }
 .toast-btn { background: var(--toast-ink); color: var(--toast-bg); border-color: var(--toast-ink); font-weight: 600; padding: 0 14px; }
 #toast .toast-btn:focus-visible { outline-color: var(--toast-ink); }
-dialog { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); max-width: 460px; padding: 18px 20px; box-shadow: var(--shadow); }
+dialog { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); max-width: 460px; max-height: calc(100vh - 32px); overflow: auto; overscroll-behavior: contain; padding: 18px 20px; box-shadow: var(--shadow); }
+/* 대화 상자가 열려 있으면 뒤 화면은 스크롤하지 않음 (app.js openModal) */
+html.modal-open { overflow: hidden; }
 dialog h2 { font-size: 18px; font-weight: 600; margin: 0 0 6px; }
 dialog::backdrop { background: rgb(0 0 0 / .45); }
 dialog menu { display: flex; justify-content: end; gap: 8px; padding: 0; margin: 16px 0 0; }
@@ -261,13 +266,22 @@ dialog menu { display: flex; justify-content: end; gap: 8px; padding: 0; margin:
 .acct-setting legend { font-weight: 600; padding: 0 4px; }
 .acct-setting-row { display: flex; align-items: end; gap: 8px; }
 .acct-setting .nick { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 500; color: var(--muted); flex: 1; }
-.swatches { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
-.swatch { position: relative; display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 10px 0 6px; border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; font-size: 13px; color: var(--acct); font-weight: 500; }
-.swatch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
-.swatch .chip { width: 14px; height: 14px; border-radius: 3px; background: var(--acct); }
-.swatch:has(input:checked) { border-color: var(--acct); box-shadow: inset 0 0 0 1px var(--acct); background: var(--bg); }
-.swatch:has(input:checked) .swatch-name::after { content: " ✓"; }
-.swatch:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.acct-setting-row { flex-wrap: wrap; }
+.color-field { display: flex; flex-direction: column; gap: 4px; }
+.field-label { font-size: 12px; font-weight: 500; color: var(--muted); }
+.color-pick { position: relative; }
+.color-btn { display: inline-flex; align-items: center; gap: 8px; min-width: 128px; min-height: 40px; padding: 0 10px; background: var(--panel); color: var(--acct); font-weight: 500; }
+.color-btn .caret { margin-left: auto; color: var(--muted); font-size: 12px; }
+.chip { flex: none; width: 14px; height: 14px; border-radius: 3px; background: var(--acct); }
+.color-list { position: absolute; z-index: 5; top: calc(100% + 4px); right: 0; display: grid; grid-template-columns: repeat(2, minmax(118px, 1fr)); gap: 2px; margin: 0; padding: 6px; list-style: none; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); overscroll-behavior: contain; }
+.color-list[hidden] { display: none; }
+.color-list:focus { outline: none; }
+.color-opt { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 8px; border-radius: var(--radius); color: var(--acct); font-size: 13px; font-weight: 500; cursor: pointer; }
+.color-opt:hover { background: var(--soft); }
+.color-opt .tick { margin-left: auto; visibility: hidden; }
+.color-opt[aria-selected="true"] { background: var(--bg); box-shadow: inset 0 0 0 1px var(--acct); }
+.color-opt[aria-selected="true"] .tick { visibility: visible; }
+.color-list:focus-visible .color-opt.active, .color-list:focus .color-opt.active { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 /* ── 통계, 작업 기록 ── */
 .table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
@@ -298,4 +312,5 @@ progress { width: 100%; height: 12px; accent-color: var(--accent); }
   .filters input, .filters select { width: 100%; }
   .line1 .acct { max-width: 6em; }
   .select-all { margin-left: 0; }
+  .color-list { right: auto; left: 0; } /* 좁은 화면에서는 색 버튼이 왼쪽 줄로 내려가므로 왼쪽에 맞춤 */
 }

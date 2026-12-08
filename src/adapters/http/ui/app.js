@@ -1,4 +1,5 @@
 // Mailfold 웹 UI. 빌드 없이 쓰는 순수 JS입니다. 모든 화면 글자는 textContent로 넣어 메일 내용이 HTML로 해석되지 않게 합니다.
+import { moveIndex } from "/ui/listnav.js";
 
 const ACTIONS = {
   mark_read: "읽음 처리",
@@ -101,6 +102,51 @@ function hideToast() {
   document.getElementById("toast").classList.remove("show");
 }
 
+/**
+ * 대화 상자를 열고, 열려 있는 동안 뒤 화면(html)의 스크롤을 잠급니다 (modal-open).
+ * 창 안의 스크롤이 끝에 닿아도 뒤 화면으로 이어지지 않게 CSS의 overscroll-behavior도 함께 씁니다.
+ */
+function openModal(d) {
+  document.documentElement.classList.add("modal-open");
+  d.addEventListener("close", unlockScroll, { once: true });
+  d.showModal();
+}
+function unlockScroll() {
+  if (!document.querySelector("dialog[open]")) document.documentElement.classList.remove("modal-open");
+}
+
+/**
+ * 본문 창 높이: 넓은 화면에서 본문 창은 선택 막대 아래에 붙어(sticky) 스스로 스크롤합니다.
+ * 붙는 위치(--stick-top)는 선택 막대의 실제 높이로 정하고, 높이는 "창 맨 위(붙기 전이면 지금 위치)부터 화면 아래까지"로
+ * 맞춰 본문의 맨 위(제목)와 맨 아래가 가려지지 않게 합니다. 좁은 화면에서는 목록 아래에 놓이고 높이 제한이 없습니다.
+ */
+const TOP_BAR = 48;
+function stickTop() {
+  return TOP_BAR + 8 + document.getElementById("bulkbar").offsetHeight + 8;
+}
+function fitDetail() {
+  const box = document.getElementById("detail");
+  if (box.hidden || matchMedia("(max-width: 1100px)").matches) return void (box.style.maxHeight = "");
+  const top = Math.max(box.getBoundingClientRect().top, stickTop());
+  box.style.maxHeight = `${Math.max(160, Math.floor(innerHeight - top - 12))}px`;
+}
+function watchLayout() {
+  const root = document.documentElement;
+  const bar = document.getElementById("bulkbar");
+  const sync = () => {
+    root.style.setProperty("--stick-top", `${stickTop()}px`);
+    fitDetail();
+  };
+  new ResizeObserver(sync).observe(bar);
+  let frame = 0;
+  const later = () => {
+    if (!frame) frame = requestAnimationFrame(() => ((frame = 0), fitDetail()));
+  };
+  addEventListener("scroll", later, { passive: true });
+  addEventListener("resize", sync);
+  sync();
+}
+
 /** 확인 창. lines는 문자열(문단) 또는 노드 배열 (첫 줄은 굵게). */
 function confirmDialog(lines, okLabel = "실행", danger = true) {
   const d = document.getElementById("confirm");
@@ -108,7 +154,7 @@ function confirmDialog(lines, okLabel = "실행", danger = true) {
   const ok = document.getElementById("confirm-ok");
   ok.textContent = okLabel;
   ok.className = danger ? "danger" : "";
-  d.showModal();
+  openModal(d);
   ok.focus();
   return new Promise((resolve) => d.addEventListener("close", () => resolve(d.returnValue === "ok"), { once: true }));
 }
@@ -237,7 +283,6 @@ function setSideCollapsed(on, { save = true } = {}) {
   btn.setAttribute("aria-label", on ? "사이드바 펼치기" : "사이드바 접기");
   btn.title = on ? "사이드바 펼치기" : "사이드바 접기";
   btn.querySelector(".side-collapse-icon").textContent = on ? "»" : "«";
-  btn.querySelector(".side-collapse-text").textContent = on ? "" : "접기";
   if (save) store(SIDE_KEY, on ? "1" : "0");
   renderSidebar();
 }
@@ -892,7 +937,10 @@ async function openMessage(id, { quiet = false } = {}) {
   const box = document.getElementById("detail");
   box.hidden = false;
   if (!quiet) put(box, el("p", { class: "muted" }, "불러오는 중…"));
-  if (!quiet && matchMedia("(max-width: 1100px)").matches) box.scrollIntoView({ block: "start" }); // 좁은 화면에서는 목록 아래에 있음
+  // 좁은 화면에서는 본문이 목록 아래에 있으므로 그 위치로 (선택 막대 밑, html scroll-padding-top)
+  const bringIntoView = () => !quiet && matchMedia("(max-width: 1100px)").matches && box.scrollIntoView({ block: "start" });
+  bringIntoView();
+  fitDetail();
   try {
     const m = await api(`/api/message?id=${encodeURIComponent(id)}`);
     if (list.openId !== id) return;
@@ -923,6 +971,11 @@ async function openMessage(id, { quiet = false } = {}) {
       el("pre", {}, m.text || "(본문 없음)"),
       m.truncated ? el("div", { class: "muted" }, "본문이 길어 앞부분만 보여 줍니다.") : null,
     );
+    if (!quiet) {
+      box.scrollTop = 0; // 새 메일은 제목부터
+      bringIntoView(); // 불러오기 전에는 본문이 짧아 끝까지 못 내려갔을 수 있음
+    }
+    fitDetail();
   } catch (e) {
     put(box, el("p", { class: "warn" }, `본문을 불러오지 못했습니다. ${e.message} 목록에서 다시 눌러 보세요.`));
   }
@@ -933,7 +986,7 @@ async function openMessage(id, { quiet = false } = {}) {
 function openHelp() {
   const dl = document.getElementById("help-keys");
   put(dl, KEYS.flatMap(([k, v]) => [el("dt", {}, ...k.split(" / ").flatMap((x, i) => [i ? " / " : null, el("kbd", {}, x)])), el("dd", {}, v)]));
-  document.getElementById("help").showModal();
+  openModal(document.getElementById("help"));
 }
 
 function onKey(e) {
@@ -1137,19 +1190,7 @@ function openAccountSettings() {
     state.accounts.map((a) => {
       const d = state.display[a.id] ?? { nickname: accountName(a.id), color: "", defaultNickname: a.id, defaultColor: "" };
       const nick = el("input", { name: `nick-${a.id}`, value: d.nickname, maxlength: "20", required: true, "aria-label": `${a.email || a.id} 닉네임` });
-      const swatches = el(
-        "div",
-        { class: "swatches", role: "radiogroup", "aria-label": `${d.nickname} 색` },
-        state.palette.map((p) =>
-          el(
-            "label",
-            { class: `swatch acct-${p.id}`, title: p.label },
-            el("input", { type: "radio", name: `color-${a.id}`, value: p.id, checked: p.id === d.color }),
-            el("span", { class: "chip", "aria-hidden": "true" }),
-            el("span", { class: "swatch-name" }, p.label),
-          ),
-        ),
-      );
+      const picker = colorPicker({ name: `color-${a.id}`, value: d.color || state.palette[0]?.id, label: `${d.nickname} 색` });
       const reset = el(
         "button",
         {
@@ -1157,8 +1198,7 @@ function openAccountSettings() {
           class: "plain-link",
           onclick: () => {
             nick.value = d.defaultNickname;
-            const r = rows.querySelector(`input[name="color-${CSS.escape(a.id)}"][value="${CSS.escape(d.defaultColor)}"]`);
-            if (r) r.checked = true;
+            if (d.defaultColor) picker.set(d.defaultColor);
           },
         },
         "기본값",
@@ -1167,12 +1207,106 @@ function openAccountSettings() {
         "fieldset",
         { class: "acct-setting", "data-account": a.id },
         el("legend", {}, `${a.email || a.id}`, el("span", { class: "muted" }, ` · ${a.id} · 기본 이름 ${d.defaultNickname}`)),
-        el("div", { class: "acct-setting-row" }, el("label", { class: "nick" }, "닉네임", nick), reset),
-        swatches,
+        el("div", { class: "acct-setting-row" }, el("label", { class: "nick" }, "닉네임", nick), el("div", { class: "color-field" }, el("span", { class: "field-label", "aria-hidden": "true" }, "색"), picker.node), reset),
       );
     }),
   );
-  document.getElementById("account-settings").showModal();
+  openModal(document.getElementById("account-settings"));
+}
+
+/**
+ * 색 고르기: 지금 색 견본 버튼 하나만 보이고, 누르면 색 목록(작은 팝오버, listbox)이 열립니다.
+ * 고르면 닫힘. Esc·바깥 클릭·Tab으로도 닫힘. 키보드: ↓/↑로 열기, 화살표·Home·End로 이동, Enter/Space로 고르기.
+ * 고른 값은 숨은 input(name)에 들어가 저장할 때 읽습니다. 한 번에 하나만 열립니다.
+ */
+function colorPicker({ name, value, label }) {
+  const palette = state.palette;
+  const uid = `cp-${name.replace(/[^\w-]/g, "_")}`;
+  const hidden = el("input", { type: "hidden", name, value });
+  const text = el("span", { class: "color-name" });
+  const btn = el(
+    "button",
+    { type: "button", class: "color-btn", "aria-haspopup": "listbox", "aria-expanded": "false", "aria-controls": `${uid}-list` },
+    el("span", { class: "chip", "aria-hidden": "true" }),
+    text,
+    el("span", { class: "caret", "aria-hidden": "true" }, "▾"),
+  );
+  const opts = palette.map((p) =>
+    el(
+      "li",
+      { id: `${uid}-${p.id}`, role: "option", class: `color-opt acct-${p.id}`, "data-value": p.id, "aria-label": p.label },
+      el("span", { class: "chip", "aria-hidden": "true" }),
+      el("span", { class: "color-name", "aria-hidden": "true" }, p.label),
+      el("span", { class: "tick", "aria-hidden": "true" }, "✓"),
+    ),
+  );
+  const lb = el("ul", { id: `${uid}-list`, class: "color-list", role: "listbox", tabindex: "-1", "aria-label": label, hidden: true }, opts);
+  const root = el("div", { class: "color-pick" }, btn, lb, hidden);
+  let active = 0;
+  const indexOf = (v) => Math.max(0, palette.findIndex((p) => p.id === v));
+  function set(v) {
+    const p = palette[indexOf(v)];
+    if (!p) return;
+    hidden.value = p.id;
+    root.className = `color-pick acct-${p.id}${lb.hidden ? "" : " open"}`;
+    text.textContent = p.label;
+    btn.setAttribute("aria-label", `${label}: ${p.label}. 바꾸려면 누르세요`);
+    for (const o of opts) o.setAttribute("aria-selected", o.dataset.value === p.id ? "true" : "false");
+  }
+  function highlight(i) {
+    active = i;
+    opts.forEach((o, k) => o.classList.toggle("active", k === i));
+    lb.setAttribute("aria-activedescendant", opts[i].id);
+    opts[i].scrollIntoView({ block: "nearest" });
+  }
+  function open() {
+    closeColorPickers(root);
+    lb.hidden = false;
+    root.classList.add("open");
+    btn.setAttribute("aria-expanded", "true");
+    highlight(indexOf(hidden.value));
+    lb.focus();
+    lb.scrollIntoView({ block: "nearest" });
+  }
+  function close(focusButton = true) {
+    if (lb.hidden) return;
+    lb.hidden = true;
+    root.classList.remove("open");
+    btn.setAttribute("aria-expanded", "false");
+    if (focusButton) btn.focus();
+  }
+  root.closePicker = close;
+  btn.addEventListener("click", () => (lb.hidden ? open() : close()));
+  btn.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      open();
+    }
+  });
+  lb.addEventListener("keydown", (e) => {
+    const next = moveIndex(e.key, active, opts.length, 2);
+    if (next !== null) return void (e.preventDefault(), highlight(next));
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      set(palette[active].id);
+      close();
+    } else if (e.key === "Escape") {
+      e.preventDefault(); // 설정 창은 닫지 않고 색 목록만
+      e.stopPropagation();
+      close();
+    } else if (e.key === "Tab") close(false);
+  });
+  lb.addEventListener("click", (e) => {
+    const o = e.target instanceof Element && e.target.closest("[role=option]");
+    if (!o) return;
+    set(o.dataset.value);
+    close();
+  });
+  set(value);
+  return { node: root, set };
+}
+function closeColorPickers(except) {
+  for (const r of document.querySelectorAll(".color-pick.open")) if (r !== except) r.closePicker(false);
 }
 
 async function saveAccountSettings() {
@@ -1181,7 +1315,7 @@ async function saveAccountSettings() {
     const id = fs.dataset.account;
     const d = state.display[id];
     const nickname = fs.querySelector("input.nick, input[name^='nick-']").value.trim();
-    const color = fs.querySelector("input[type=radio]:checked")?.value;
+    const color = fs.querySelector("input[name^='color-']")?.value;
     accounts[id] = {
       nickname: !nickname || nickname === d?.defaultNickname ? null : nickname,
       color: !color || color === d?.defaultColor ? null : color,
@@ -1210,6 +1344,16 @@ async function main() {
   for (const b of document.querySelectorAll("[data-theme-choice]")) b.addEventListener("click", () => setTheme(b.dataset.themeChoice));
   setTheme(recall(THEME_KEY) ?? "auto", { save: false });
   document.getElementById("open-account-settings").addEventListener("click", openAccountSettings);
+  document.addEventListener("pointerdown", (e) => {
+    if (!(e.target instanceof Element && e.target.closest(".color-pick"))) closeColorPickers();
+  });
+  document.getElementById("account-settings").addEventListener("cancel", (e) => {
+    // Esc가 열린 색 목록을 닫는 데 쓰였으면 설정 창은 그대로 둡니다 (브라우저가 keydown 전에 cancel을 보낼 때 대비)
+    if (document.querySelector(".color-pick.open")) {
+      e.preventDefault();
+      closeColorPickers();
+    }
+  });
   document.getElementById("account-settings").addEventListener("close", (e) => {
     if (e.currentTarget.returnValue === "save") guard(null, saveAccountSettings);
   });
@@ -1232,6 +1376,7 @@ async function main() {
   statsForm();
   showTab(location.hash.slice(1) || "mail");
   initSideCollapsed();
+  watchLayout();
   renderSkeleton();
   // 목록과 폴더 수(STATUS)를 함께 읽습니다. 폴더 수는 폴더가 많으면 조금 걸립니다.
   await Promise.all([go({ account: "", folder: "INBOX" }).catch((e) => toast(e.message)), loadSidebar()]);
