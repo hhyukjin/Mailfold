@@ -15,7 +15,8 @@ import { decodeMessageRef } from "./message-ref.js";
 import type { MailService, UpdateAction } from "./mail-service.js";
 import type { AuditEntry, AuditLog, FlagChange, MailProvider, MoveResult } from "./ports.js";
 import type { FolderWithCounts, MessageSummary, PartialFailure } from "./types.js";
-import { checkFolderRoom, checkTrashRoom, differs, gmailSafeMove, invisibleAfterMove, lostMails, newId, notVisibleError, restoreTarget, TRASH_RECOVERY_NOTE, uidOf, type LostMail } from "./write-guards.js";
+import { checkFolderRoom, checkTrashRoom, differs, gmailSafeMove, invisibleAfterMove, lostMails, newId, notVisibleError, restoreTarget, trashNoteFor, uidOf, type LostMail } from "./write-guards.js";
+import { rulesOf } from "./rules.js";
 
 export { gmailSafeMove } from "./write-guards.js";
 
@@ -364,9 +365,22 @@ export class BulkService {
       const p = this.service.provider(account)!;
       if (action === "move") await checkFolderRoom(p, destination!, n);
       if (action === "trash") checkTrashRoom(p, n);
+      // 옮긴 메일의 새 위치(COPYUID)를 알려 주지 않는 일반 IMAP 서버에서는 대량으로 옮기지 않습니다 (되돌리기·확인 불가).
+      if ((action === "move" || action === "trash") && rulesOf(p.account).bulkNeedsUidplus && p.capabilities) {
+        const caps = await p.capabilities();
+        if (!caps.includes("UIDPLUS")) {
+          throw validationError(
+            `[${account}] 이 메일 서버는 옮긴 메일의 새 위치를 알려 주지 않아(UIDPLUS 없음) 대량으로 옮기지 않습니다.`,
+            "메일을 한 통씩 처리하거나, 메일 웹에서 정리해 주세요.",
+          );
+        }
+      }
     }
-    if (action === "trash" && Object.keys(byAccount).some((a) => this.service.provider(a)!.account.strategy !== "gmail")) {
-      warnings.push(TRASH_RECOVERY_NOTE);
+    if (action === "trash") {
+      for (const a of Object.keys(byAccount)) {
+        const note = trashNoteFor(this.service.provider(a)!.account);
+        if (note && !warnings.includes(note)) warnings.push(note);
+      }
     }
 
     const plan: Plan = {
@@ -457,10 +471,11 @@ export class BulkService {
       try {
         const r = await this.retryOnce(() => this.applyBatch(job, plan, provider, t, batch));
         job.progress.done += r.done - r.invisible.length;
-        if (plan.action === "trash" && provider.account.strategy !== "gmail" && r.done > 0 && !job.notes.includes(TRASH_RECOVERY_NOTE)) job.notes.push(TRASH_RECOVERY_NOTE);
+        const trashNote = plan.action === "trash" ? trashNoteFor(provider.account) : undefined;
+        if (trashNote && r.done > 0 && !job.notes.includes(trashNote)) job.notes.push(trashNote);
         job.progress.skipped += batch.length - r.done;
         if (r.invisible.length) {
-          this.fail(job, t.account, t.folder, r.invisible, notVisibleError(t.account, r.destination ?? "?", r.invisible.length));
+          this.fail(job, t.account, t.folder, r.invisible, notVisibleError(t.account, r.destination ?? "?", r.invisible.length, provider.account));
           if (r.lost?.length) job.unrecoverable = [...(job.unrecoverable ?? []), ...r.lost];
           job.halted = true;
           return;
@@ -598,7 +613,8 @@ export class BulkService {
       await checkFolderRoom(p, inbox, uids.length);
       const r = await p.move(target.folder, target.uidValidity, uids, inbox);
       this.auditMove(job, { account: e.account, ...target }, "move", r);
-      if (p.account.strategy !== "gmail" && r.moved.length < uids.length && !job.notes.includes(TRASH_RECOVERY_NOTE)) job.notes.push(TRASH_RECOVERY_NOTE);
+      const trashNote = trashNoteFor(p.account);
+      if (trashNote && r.moved.length < uids.length && !job.notes.includes(trashNote)) job.notes.push(trashNote);
       if (e.from.folder !== inbox && r.moved.length && !job.notes.includes(RESTORE_NOTE)) job.notes.push(RESTORE_NOTE);
       return r.moved.length;
     }

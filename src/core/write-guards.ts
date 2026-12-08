@@ -10,7 +10,8 @@
 import { randomBytes } from "node:crypto";
 import { MailfoldError, validationError } from "./errors.js";
 import type { FlagChange, MailProvider, MoveResult } from "./ports.js";
-import type { FolderWithCounts, MessageSummary } from "./types.js";
+import type { AccountInfo, FolderWithCounts, MessageSummary } from "./types.js";
+import { profileOf, rulesOf } from "./rules.js";
 
 /** 네이버 IMAP이 한 폴더에서 보여 주는 최대 메일 수 (관찰값) */
 export const IMAP_VISIBLE_LIMIT = 5000;
@@ -21,6 +22,18 @@ export const NAVER_TRASH_JOB_LIMIT = 1000;
 /** 네이버 휴지통에 넣은 메일을 언제까지 꺼낼 수 있는지 안내 */
 export const TRASH_RECOVERY_NOTE =
   "네이버 휴지통은 IMAP에 최신 5,000통만 보입니다. 이 메일 뒤로 휴지통에 약 5,000통이 더 들어오면 Mailfold로는 꺼낼 수 없고 메일 웹에서만 복원할 수 있습니다.";
+/** 일반 IMAP 서버 휴지통 안내 (서버마다 자동 비우기·표시 개수가 다름) */
+export const GENERIC_TRASH_NOTE =
+  "이 메일 서버의 휴지통 보관 규칙(자동 비우기·IMAP에 보이는 개수)은 확인되지 않았습니다. 휴지통에 메일이 남아 있는 동안만 Mailfold로 꺼낼 수 있습니다.";
+
+/** 휴지통으로 옮긴 뒤 붙일 안내. Gmail은 없음 */
+export function trashNoteFor(a: AccountInfo): string | undefined {
+  const profile = profileOf(a);
+  return profile === "gmail" ? undefined : profile === "naver" ? TRASH_RECOVERY_NOTE : GENERIC_TRASH_NOTE;
+}
+
+/** 서버 이름 (안내 문구용): providers.json의 label 또는 계정 설정의 서비스 이름 */
+const serverName = (a: AccountInfo) => (profileOf(a) === "naver" ? "네이버" : a.providerLabel || "이 메일 서버");
 
 /**
  * 일반 IMAP(네이버) 휴지통으로 adding통을 옮겨도 되는지 확인합니다.
@@ -28,10 +41,11 @@ export const TRASH_RECOVERY_NOTE =
  * 한 작업에서 너무 많이 넣어 자기 메일이 밀려나지 않도록 1,000통까지만 허용합니다. Gmail은 확인하지 않습니다.
  */
 export function checkTrashRoom(p: MailProvider, adding: number): void {
-  if (p.account.strategy === "gmail") return;
-  if (adding > NAVER_TRASH_JOB_LIMIT) {
+  const limit = rulesOf(p.account).trashPerJob;
+  if (limit === null) return;
+  if (adding > limit) {
     throw validationError(
-      `[${p.account.id}] 네이버 휴지통으로는 한 번에 ${NAVER_TRASH_JOB_LIMIT.toLocaleString()}통까지만 옮깁니다 (이번 ${adding.toLocaleString()}통).`,
+      `[${p.account.id}] ${serverName(p.account)} 휴지통으로는 한 번에 ${limit.toLocaleString()}통까지만 옮깁니다 (이번 ${adding.toLocaleString()}통).`,
       "before·from 같은 조건으로 나눠서 여러 번 실행해 주세요.",
     );
   }
@@ -58,14 +72,19 @@ export function lostMails(account: string, folder: string, before: MessageSummar
  * 이미 4,900통 이상이거나, 넣은 뒤 5,000통을 넘으면 거부합니다. Gmail은 제한이 없어 확인하지 않습니다.
  */
 export async function checkFolderRoom(p: MailProvider, destination: string, adding: number): Promise<void> {
-  if (p.account.strategy === "gmail") return;
+  const limit = rulesOf(p.account).folderVisibleLimit;
+  if (limit === null) return;
   const f = (await p.listFolders({ withCounts: true })).find((x) => x.path === destination);
   const count = f?.messages;
   if (count === undefined) return;
-  if (count >= FOLDER_GUARD || count + adding > IMAP_VISIBLE_LIMIT) {
+  if (count >= limit - (IMAP_VISIBLE_LIMIT - FOLDER_GUARD) || count + adding > limit) {
     const trash = f?.role === "trash";
+    const why =
+      profileOf(p.account) === "naver"
+        ? `네이버 IMAP은 폴더당 ${limit}통까지만 보여 줘서, 넘으면 옮긴 메일을 되돌릴 수 없습니다`
+        : `이 메일 서버의 폴더 표시 제한을 모르므로 폴더당 ${limit}통을 안전 한도로 둡니다. 계정 관리에서 바꿀 수 있습니다`;
     throw validationError(
-      `[${p.account.id}] "${destination}" 폴더가 이미 ${count}통이라 옮기지 않았습니다 (네이버 IMAP은 폴더당 ${IMAP_VISIBLE_LIMIT}통까지만 보여 줘서, 넘으면 옮긴 메일을 되돌릴 수 없습니다).`,
+      `[${p.account.id}] "${destination}" 폴더가 이미 ${count}통이라 옮기지 않았습니다 (${why}).`,
       trash
         ? "메일 웹에서 휴지통을 비우거나, 휴지통 대신 정리용 폴더(예: Mailfold-정리)로 move한 뒤 나중에 웹에서 한꺼번에 지워 주세요."
         : "메일 웹에서 그 폴더를 정리하거나 다른 폴더(예: Mailfold-정리-2)를 만들어 옮겨 주세요.",
@@ -78,16 +97,22 @@ export async function checkFolderRoom(p: MailProvider, destination: string, addi
  * 보이지 않는 메일의 원래 UID를 돌려줍니다. 서버가 새 UID를 알려 주지 않았으면 확인할 수 없어 빈 목록입니다.
  */
 export async function invisibleAfterMove(p: MailProvider, r: MoveResult): Promise<number[]> {
-  if (p.account.strategy === "gmail" || !r.destinationUidValidity || r.uidMap.length === 0) return [];
+  if (rulesOf(p.account).folderVisibleLimit === null || !r.destinationUidValidity || r.uidMap.length === 0) return [];
   const seen = new Set((await p.fetchSummaries(r.destination, r.destinationUidValidity, r.uidMap.map((m) => m.to))).map(uidOf));
   return r.uidMap.filter((m) => !seen.has(m.to)).map((m) => m.from);
 }
 
-export function notVisibleError(account: string, destination: string, count: number) {
+export function notVisibleError(account: string, destination: string, count: number, info?: AccountInfo) {
+  const naver = !info || profileOf(info) === "naver";
   return new MailfoldError(
     "NOT_VISIBLE",
     `[${account}] ${count}통을 "${destination}"로 옮겼지만 IMAP에서 보이지 않아 Mailfold로는 되돌릴 수 없습니다. 이후 작업은 멈췄습니다.`,
-    { account, hint: "메일 웹에서 그 폴더를 확인해 주세요 (네이버 IMAP 폴더당 5,000통 표시 제한 추정)." },
+    {
+      account,
+      hint: naver
+        ? "메일 웹에서 그 폴더를 확인해 주세요 (네이버 IMAP 폴더당 5,000통 표시 제한 추정)."
+        : "메일 웹에서 그 폴더를 확인해 주세요 (이 서버에도 폴더당 표시 제한이 있는 것으로 보입니다).",
+    },
   );
 }
 

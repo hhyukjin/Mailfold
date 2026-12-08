@@ -117,6 +117,41 @@ describe("probe 안전성", () => {
     expect(JSON.stringify(r)).not.toContain(wrong);
   });
 
+  it("STARTTLS 계정(secure: false)은 서버가 STARTTLS를 하지 않으면 로그인하지 않고 실패한다 (암호화 없는 로그인 금지)", async () => {
+    const plainImap = await startFakeImap(gmailLikeStorage(), ["ID", "SPECIAL-USE"], { secure: false });
+    const plainSmtp = await startFakeSmtp({ secure: false, noStartTls: true });
+    try {
+      const r = await probeAccount(
+        testAccount("plain1", "imap", plainImap.port, plainSmtp.port, {
+          imap: { host: "127.0.0.1", port: plainImap.port, secure: false },
+          smtp: { host: "127.0.0.1", port: plainSmtp.port, secure: false },
+        }),
+      );
+      expect(r.imap.ok).toBe(false);
+      expect(r.smtp.ok).toBe(false);
+      expect(JSON.stringify(r)).not.toContain(TEST_PASS);
+    } finally {
+      await plainImap.close();
+      await plainSmtp.close();
+    }
+    // STARTTLS를 하는 서버에는 업그레이드한 뒤 로그인
+    const tlsImap = await startFakeImap(gmailLikeStorage(), ["ID", "SPECIAL-USE", "STARTTLS"], { secure: false });
+    const tlsSmtp = await startFakeSmtp({ secure: false });
+    try {
+      const r = await probeAccount(
+        testAccount("starttls1", "imap", tlsImap.port, tlsSmtp.port, {
+          imap: { host: "127.0.0.1", port: tlsImap.port, secure: false },
+          smtp: { host: "127.0.0.1", port: tlsSmtp.port, secure: false },
+        }),
+      );
+      expect(r.imap.ok).toBe(true);
+      expect(r.smtp.ok).toBe(true);
+    } finally {
+      await tlsImap.close();
+      await tlsSmtp.close();
+    }
+  });
+
   it("서버에 접속할 수 없으면 실패로 끝나고 멈추지 않는다", async () => {
     const r = await probeAccount(testAccount("x", "imap", 1, 1));
     expect(r.imap.ok).toBe(false);

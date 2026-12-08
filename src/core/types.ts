@@ -7,6 +7,8 @@ export type { FolderInfo, FolderRole, RoleSource } from "../providers/folders.js
 
 export type AccountId = string;
 export type ProviderStrategy = "gmail" | "imap";
+/** 동작 규칙 묶음 (core/rules.ts) */
+export type AccountProfile = "gmail" | "naver" | "generic";
 
 /** core에 보여 주는 계정 정보 (비밀번호 없음) */
 export interface AccountInfo {
@@ -18,6 +20,10 @@ export interface AccountInfo {
   providerLabel: string;
   strategy: ProviderStrategy;
   email: string;
+  /** 동작 규칙 묶음. 없으면 strategy·provider로 정합니다 (core/rules.ts profileOf) */
+  profile?: AccountProfile;
+  /** 일반 IMAP 계정의 안전 한도 조정 (null = 제한 없음) */
+  limits?: { folderVisibleLimit?: number | null; trashPerJob?: number | null };
 }
 
 export interface Address {

@@ -32,6 +32,8 @@ export interface MailProvider {
   warm?(folder: string): Promise<WarmResult>;
   /** cache를 마지막으로 맞춘 때 (선택 기능, 화면 표시용) */
   cacheSyncedAt?(): number | undefined;
+  /** 서버 CAPABILITY 목록 (선택 기능). 일반 IMAP 서버의 대량 작업 가능 여부(UIDPLUS) 판단에 씁니다 */
+  capabilities?(): Promise<string[]>;
 
   // ---- 쓰기 (2단계, docs/architecture.md §6.5, §7) ----
   // 공통 규칙

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { AccountProfile } from "../core/types.js";
 import type { ProviderStrategy, Providers, ServerEndpoint } from "./providers.js";
 
 /**
@@ -37,6 +38,12 @@ export interface AccountConfig {
   trashFolder?: string;
   /** 테스트 전용: 자체 서명 인증서를 허용합니다. 설정 파일로는 켤 수 없습니다. */
   insecureTls?: boolean;
+  /** 동작 규칙 묶음. 없으면 provider로 정합니다 (core/rules.ts) */
+  profile?: AccountProfile;
+  /** 일반 IMAP 계정의 안전 한도 조정 */
+  limits?: { folderVisibleLimit?: number | null; trashPerJob?: number | null };
+  /** 계정 출처: .env(파일 설정) 또는 화면에서 만든 계정(암호화 저장소) */
+  origin?: "env" | "store";
 }
 
 export class AccountConfigError extends Error {

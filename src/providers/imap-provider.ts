@@ -64,6 +64,8 @@ export class ImapProvider implements MailProvider {
       providerLabel: config.providerLabel,
       strategy: config.strategy,
       email: config.email,
+      ...(config.profile ? { profile: config.profile } : {}),
+      ...(config.limits ? { limits: config.limits } : {}),
     };
     this.folderCacheMs = opts.folderCacheMs ?? 60_000;
     this.batchSize = opts.batchSize ?? 250;
@@ -194,6 +196,13 @@ export class ImapProvider implements MailProvider {
   }
 
   /** 계정 cache가 마지막으로 맞춰진 때 (화면의 "마지막 동기화") */
+  private caps?: string[];
+  /** 서버 CAPABILITY (로그인 뒤 값, 한 번 받아 둠) */
+  async capabilities(): Promise<string[]> {
+    this.caps ??= await this.pool.run(this.config, async (c) => [...c.capabilities.keys()]);
+    return this.caps;
+  }
+
   cacheSyncedAt(): number | undefined {
     return this.cache?.lastSynced(this.config.id);
   }

@@ -105,8 +105,8 @@ export interface FakeImap {
   close: () => Promise<void>;
 }
 
-export async function startFakeImap(storage: object, plugins: string[]): Promise<FakeImap> {
-  const server = hoodiecrow({ plugins, secureConnection: true, storage });
+export async function startFakeImap(storage: object, plugins: string[], opts: { secure?: boolean } = {}): Promise<FakeImap> {
+  const server = hoodiecrow({ plugins, secureConnection: opts.secure ?? true, storage });
   await new Promise<void>((r) => server.listen(0, r));
   return {
     port: server.address().port,
@@ -121,10 +121,12 @@ export interface FakeSmtp {
   close: () => Promise<void>;
 }
 
-export async function startFakeSmtp(): Promise<FakeSmtp> {
+/** noStartTls: STARTTLS 명령이 없고 암호화 없는 로그인을 받아 주는 서버 (클라이언트가 거부하는지 시험) */
+export async function startFakeSmtp(opts: { secure?: boolean; noStartTls?: boolean } = {}): Promise<FakeSmtp> {
   let received = 0;
   const server = new SMTPServer({
-    secure: true,
+    secure: opts.secure ?? true,
+    ...(opts.noStartTls ? { disabledCommands: ["STARTTLS"], allowInsecureAuth: true } : {}),
     authMethods: ["PLAIN", "LOGIN"],
     onAuth(auth, _session, cb) {
       if (auth.username === TEST_USER && auth.password === TEST_PASS) cb(null, { user: TEST_USER });

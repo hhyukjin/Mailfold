@@ -9,7 +9,7 @@ import { asMailfoldError, MailfoldError, notFoundError, unsupportedError, valida
 import { normalizeFilter, type Filter } from "./filter.js";
 import { decodeMessageRef, encodeMessageRef, type MessageRef } from "./message-ref.js";
 import type { AuditEntry, AuditLog, CreateFolderResult, FlagChange, MailProvider, MoveResult } from "./ports.js";
-import { checkFolderRoom, checkTrashRoom, differs, gmailSafeMove, invisibleAfterMove, lostMails, newId, restoreTarget, TRASH_RECOVERY_NOTE, uidOf, type LostMail } from "./write-guards.js";
+import { checkFolderRoom, checkTrashRoom, differs, gmailSafeMove, invisibleAfterMove, lostMails, newId, restoreTarget, trashNoteFor, uidOf, type LostMail } from "./write-guards.js";
 import { resolveExplicitFolders, resolveScope } from "./scope.js";
 import { aggregate, type GroupBy, type Metric, type StatsResult } from "./stats.js";
 import type {
@@ -440,7 +440,8 @@ export class MailService {
         checkTrashRoom(provider, uids.length);
         const before = await provider.fetchSummaries(ref.mailbox, ref.uidValidity, uids);
         const out = await moved("move", await provider.trash(ref.mailbox, ref.uidValidity, uids));
-        if (out.uids.length > (out.invisible?.length ?? 0) && !notes.includes(TRASH_RECOVERY_NOTE)) notes.push(TRASH_RECOVERY_NOTE);
+        const note = trashNoteFor(provider.account);
+        if (note && out.uids.length > (out.invisible?.length ?? 0) && !notes.includes(note)) notes.push(note);
         return { ...out, lost: lostMails(ref.account, ref.mailbox, before, out.invisible ?? []) };
       }
       case "archive": {

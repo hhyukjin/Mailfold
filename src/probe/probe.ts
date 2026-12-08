@@ -127,6 +127,7 @@ export async function probeSmtp(account: AccountConfig): Promise<SmtpProbe> {
     host: account.smtp.host,
     port: account.smtp.port,
     secure: account.smtp.secure,
+    requireTLS: !account.smtp.secure, // STARTTLS 필수 (암호화 없는 로그인 금지)
     auth: { user: account.user, pass: account.password },
     tls: { rejectUnauthorized: !account.insecureTls },
     connectionTimeout: 30_000,
