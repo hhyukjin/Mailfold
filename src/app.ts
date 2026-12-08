@@ -78,8 +78,11 @@ export interface App {
    * 설정(.env, config/accounts.json, 계정 저장소)을 다시 읽어 계정을 바꿉니다. 재시작이 필요 없습니다.
    * 바뀌지 않은 계정의 연결·cache는 그대로 두고, 빠지거나 바뀐 계정의 연결만 닫습니다.
    * purge: 지운 계정 ID (header cache도 지움).
+   * warm: 새로 들어오거나 바뀐 계정의 header cache를 미리 채울지 (기본 true).
+   *   다른 프로세스가 바꾼 것을 따라 읽을 때는 false: cache 파일을 함께 쓰므로 바꾼 쪽만 채우면 되고,
+   *   둘 다 채우면 같은 계정에 연결이 둘 생기고 같은 header를 두 번 받습니다.
    */
-  reload(opts?: { purge?: string[] }): Promise<ReloadResult>;
+  reload(opts?: { purge?: string[]; warm?: boolean }): Promise<ReloadResult>;
   /** 설정 파일이 바뀌었는지 보는 값 (stdio MCP가 다른 프로세스의 변경을 알아차릴 때) */
   configVersion(): number;
   close(): Promise<void>;
@@ -105,7 +108,7 @@ export async function createApp(opts: AppOptions = {}): Promise<App> {
   };
 
   let chain: Promise<unknown> = Promise.resolve();
-  const reload = (ro: { purge?: string[] } = {}): Promise<ReloadResult> => {
+  const reload = (ro: { purge?: string[]; warm?: boolean } = {}): Promise<ReloadResult> => {
     const run = async (): Promise<ReloadResult> => {
       const next = await source.loadAccounts();
       const prev = new Map(configs.map((c) => [c.id, c]));
@@ -125,7 +128,7 @@ export async function createApp(opts: AppOptions = {}): Promise<App> {
       await Promise.allSettled(dropped.map((p) => pool.close(p.account.id)));
       for (const id of ro.purge ?? []) if (!nextIds.has(id)) cache?.deleteAccount(id);
       const warm = [...result.added, ...result.changed];
-      if (warm.length) void service.warmCache(warm).catch(() => undefined);
+      if (warm.length && ro.warm !== false) void service.warmCache(warm).catch(() => undefined);
       return result;
     };
     const p = chain.then(run, run);
@@ -171,8 +174,9 @@ export function watchAccountStore(app: App, everyMs = 3000): () => void {
     const v = app.configVersion();
     if (v === seen || busy) return;
     busy = true;
+    // 미리 채우기는 바꾼 프로세스(웹 UI)가 합니다. 여기서는 계정만 바꾸고, header는 검색할 때 필요한 만큼 받거나 함께 쓰는 cache에서 꺼냅니다.
     app
-      .reload()
+      .reload({ warm: false })
       .then((r) => {
         seen = v;
         lastError = "";

@@ -251,6 +251,25 @@ describe("다른 프로세스의 저장소 변경 (stdio MCP)", () => {
     }
   });
 
+  it("따라 읽을 때는 cache를 미리 채우지 않음 (바꾼 프로세스만 채움, cache 파일을 함께 쓰므로). 검색하면 필요한 만큼 받음", async () => {
+    const warm = vi.spyOn(app.service, "warmCache");
+    const stop = watchAccountStore(app, 50);
+    try {
+      const other = new AccountStore(store.path, { env: new EnvKeySource({}), file: new FileKeySource(join(root, "data", "master.key")) });
+      await other.add({ id: "mail1", preset: "custom", profile: "generic", label: "직접 입력", email: "me@test.example", login: TEST_USER, password: TEST_PASS, imap: { host: "127.0.0.1", port: imap.port, security: "tls" }, smtp: { host: "127.0.0.1", port: smtp.port, security: "tls" } });
+      await vi.waitFor(() => expect(ids()).toEqual(["naver1", "mail1"]), { timeout: 2000 });
+      expect(warm).not.toHaveBeenCalled();
+      const page = await app.service.search({ accounts: ["mail1"] }, { limit: 10 });
+      expect(page.items.length).toBe(2);
+    } finally {
+      stop();
+    }
+    // 이 프로세스에서 직접 추가하면(웹 UI) 그 계정을 채움
+    warm.mockClear();
+    await call("/api/accounts/add", newAccount({ id: "mail2", email: "two@test.example" }));
+    expect(warm).toHaveBeenCalledWith(["mail2"]);
+  });
+
   it("저장소로 옮기기: 같은 ID로 옮겨 .env 줄이 남아도 저장소 쪽을 쓰고, 지울 키 이름만 알려 줌 (.env는 그대로)", async () => {
     const envBefore = readFileSync(join(root, ".env"), "utf8");
     const r = await call("/api/accounts/migrate", { id: "naver1" });
