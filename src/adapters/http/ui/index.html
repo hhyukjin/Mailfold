@@ -12,31 +12,37 @@
 <header class="top">
   <h1>Mailfold</h1>
   <nav id="tabs" aria-label="화면">
-    <button data-tab="accounts" aria-current="page">계정·폴더</button>
-    <button data-tab="search">검색</button>
-    <button data-tab="stats">통계</button>
-    <button data-tab="bulk">대량 정리</button>
+    <button data-tab="mail" aria-current="page">메일</button>
     <button data-tab="jobs">작업 기록</button>
+    <details id="tools" class="tools">
+      <summary>도구</summary>
+      <div class="tools-menu">
+        <button data-tab="stats">통계</button>
+      </div>
+    </details>
   </nav>
 </header>
 <main>
-  <section id="tab-accounts" class="tab">
-    <div id="accounts" class="cards"></div>
-  </section>
-
-  <section id="tab-search" class="tab" hidden>
-    <form id="search-form" class="filters"></form>
-    <div class="split">
-      <div>
-        <p id="search-summary" class="muted"></p>
-        <ul id="results" class="list"></ul>
-        <button id="more" class="secondary" hidden>더 보기</button>
+  <section id="tab-mail" class="tab mail-layout">
+    <aside id="sidebar" class="sidebar" aria-label="계정과 폴더"></aside>
+    <div class="mail-main">
+      <h2 id="view-title" class="view-title">전체 받은편지함</h2>
+      <form id="search-form" class="searchbar" role="search"></form>
+      <div id="job-status" class="panel" hidden></div>
+      <div id="bulkbar" class="bulkbar"></div>
+      <p id="search-summary" class="muted"></p>
+      <div class="split">
+        <div>
+          <ul id="results" class="list"></ul>
+          <button id="more" class="secondary" hidden>더 보기</button>
+        </div>
+        <article id="detail" class="detail" hidden></article>
       </div>
-      <article id="detail" class="detail" hidden></article>
     </div>
   </section>
 
   <section id="tab-stats" class="tab" hidden>
+    <p class="muted">메일을 정리할 때 보낸 사람·도메인·월별 규모를 봅니다. 메일은 바꾸지 않습니다.</p>
     <form id="stats-form" class="filters"></form>
     <p id="stats-summary" class="muted"></p>
     <table id="stats-table" class="table" hidden>
@@ -45,20 +51,15 @@
     </table>
   </section>
 
-  <section id="tab-bulk" class="tab" hidden>
-    <form id="bulk-form" class="filters"></form>
-    <div id="preview"></div>
-  </section>
-
   <section id="tab-jobs" class="tab" hidden>
-    <p class="muted">이 server를 켠 뒤 실행한 작업입니다. 되돌리기는 기록(data/audit.jsonl)을 따라 원래 폴더·표시로 돌립니다.</p>
+    <p class="muted">이 server를 켠 뒤 실행한 일괄 작업입니다. 되돌리기는 기록(data/audit.jsonl)을 따라 원래 폴더·표시로 돌립니다 (휴지통에서 꺼낸 메일은 받은편지함으로).</p>
     <ul id="jobs" class="list"></ul>
   </section>
 </main>
 <div id="toast" role="status" aria-live="polite"></div>
 <dialog id="confirm">
   <form method="dialog">
-    <p id="confirm-text"></p>
+    <div id="confirm-text"></div>
     <menu>
       <button value="cancel" class="secondary">취소</button>
       <button value="ok" id="confirm-ok" class="danger">실행</button>
