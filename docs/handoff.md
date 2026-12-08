@@ -155,6 +155,15 @@
       - 전/후(켠 직후): 첫 화면 189→5.5초(켜 둔 뒤 1.4초), 사이드바 93→2.7초(0.4초), 2쪽 11.7→0.7초, 검색 12.4→0.4초. 남은 시간은 Gmail IMAP 왕복.
       - 스크린샷 docs/ui-review/cache-status (commit 안 함). 가짜 서버 warm은 scratchpad fake-server의 WARM_MS·WARM_FAIL·AGO_MIN으로 흉내.
 
+- [x] S. 메일 보기 한 덩어리 스크롤 + 선택 막대 둘레 채우기 (2026-12-08, 소유자 요청).
+      - 전: 본문 창이 sticky + max-height + overflow:auto로 따로 스크롤, 원본 모양 iframe은 창 높이를 채우고 iframe 안에서 또 스크롤.
+      - 후: 본문 창은 sticky·높이 제한 없음 → 제목·보낸 사람·버튼·본문이 페이지와 함께 스크롤. 넓은 화면에서는 열 때 placeDetail이 위 여백(margin-top)으로
+        본문 창 맨 위를 선택 막대 바로 아래에 놓음(목록 아래쪽 메일도 제목부터, 목록보다 길면 페이지가 길어짐). 좁은 화면은 목록 아래 + scrollIntoView(iframe 로드 뒤 한 번 더).
+      - iframe 높이: fitFrame이 내용 높이(높이 0으로 잠깐 재기, 그동안 감싼 칸 min-height로 페이지 고정)로 맞춤, 창 너비가 바뀌면 다시 잼. 30,000px 넘으면 거기서 멈추고 안내 문구.
+        이를 위해 sandbox·CSP sandbox에 allow-same-origin 추가 (allow-scripts 없음 + CSP default-src 'none' → 메일 쪽 스크립트는 여전히 못 돎. scripts와 same-origin을 함께 두면 안 됨: 테스트로 막음).
+      - 선택 막대: 배경은 원래 불투명(panel/tint). 둘레 틈(상단 메뉴와 8px, 옆·아래 8px, 둥근 모서리)을 box-shadow로 페이지 배경색으로 덮음.
+      - 스크린샷 docs/ui-review/fix-d/before·after (commit 안 함).
+
 ## 다음에 할 일 후보
 - 원격 쓰기 구현 (architecture §12.1 순서): scope별 tool 등록 → consent scope 선택 → apply_plan OTP → 원격 웹 UI 세션 → 5단계 발송.
 - 네이버 실제 정리: Mailfold-정리 폴더로 move하는 흐름을 지정 테스트 메일로 확인 (표시 제한 확인 포함).
