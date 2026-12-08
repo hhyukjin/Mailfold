@@ -295,6 +295,26 @@ export class MailService {
     return { accounts: ok.map(([p, r]) => ({ account: p.account.id, ...r })), partial };
   }
 
+  private syncing?: Promise<Awaited<ReturnType<MailService["warmCache"]>>>;
+
+  /**
+   * 모든 계정을 지금 동기화합니다 (5분마다 도는 자동 동기화와 웹 UI의 "지금 동기화" 버튼이 함께 씀).
+   * - 이미 돌고 있으면 새로 시작하지 않고 그 진행을 돌려줍니다 (started: false). 같은 메일함을 두 번 겹쳐 받지 않게.
+   * - 계정 추가·수정 직후처럼 따로 동기화 중인 계정은 건너뜁니다.
+   * - warmCache를 그대로 써서 폴더 조각마다 연결을 놓습니다 (한 연결을 오래 붙잡지 않아 화면 요청이 끼어듦).
+   */
+  syncAll(): { started: boolean; done: Promise<Awaited<ReturnType<MailService["warmCache"]>>> } {
+    if (this.syncing) return { started: false, done: this.syncing };
+    const ids = [...this.providers.keys()].filter((id) => this.warmStates.get(id)?.state !== "syncing");
+    // 모두 따로 동기화 중이면 할 일 없음 (빈 목록을 넘기면 warmCache가 "모든 계정"으로 읽으므로 따로 처리)
+    if (ids.length === 0) return { started: false, done: Promise.resolve({ accounts: [], partial: [] }) };
+    const done = this.warmCache(ids).finally(() => {
+      if (this.syncing === done) this.syncing = undefined;
+    });
+    this.syncing = done;
+    return { started: true, done };
+  }
+
   /** 웹 UI 표시용: 계정별 cache 준비 상태와 마지막 동기화 시각 */
   cacheStatus(): { accounts: Array<{ account: string; state: "idle" | "syncing" | "ready" | "failed"; foldersDone: number; foldersTotal: number; added: number; lastSyncedAt?: string; error?: string }> } {
     return {

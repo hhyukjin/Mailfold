@@ -511,7 +511,7 @@ async function loadSidebar() {
  * 서버가 계정별 메일 목록 cache를 맞추는 중인지, 마지막으로 맞춘 때가 언제인지 작게 보여 줍니다.
  * 맞추는 중에는 2초마다, 아니면 1분마다 다시 묻습니다. (목록의 읽음·별표는 cache와 상관없이 볼 때마다 서버에서 새로 받음)
  */
-const cacheState = { timer: 0, last: null };
+const cacheState = { timer: 0, last: null, manual: false };
 async function pollCacheStatus() {
   clearTimeout(cacheState.timer);
   let syncing = false;
@@ -522,7 +522,32 @@ async function pollCacheStatus() {
     /* 상태 표시는 못 해도 화면은 그대로 */
   }
   renderCacheStatus();
+  if (!syncing && cacheState.manual && cacheState.last) {
+    cacheState.manual = false;
+    syncFinished(cacheState.last.accounts);
+  }
   cacheState.timer = setTimeout(pollCacheStatus, syncing ? 2000 : 60_000);
+}
+
+/** "지금 동기화": 서버가 background로 맞추기 시작하고, 화면은 2초마다 진행을 봅니다 (자동 동기화가 돌고 있으면 그 진행을 따라감). */
+async function syncNow() {
+  const btn = document.getElementById("cache-sync");
+  btn.disabled = true; // 다음 상태 표시(renderCacheStatus)가 동기화 중이면 계속 꺼 둠
+  try {
+    await api("/api/cache-sync", {});
+    cacheState.manual = true;
+  } catch (e) {
+    toast(e.message, { ms: 10000 });
+  }
+  await pollCacheStatus();
+}
+
+function syncFinished(accounts) {
+  const failed = accounts.filter((a) => a.state === "failed");
+  const added = accounts.reduce((n, a) => n + (a.added || 0), 0);
+  if (failed.length) toast(`동기화 실패: ${failed.map((a) => `${accountName(a.account)} (${a.error ?? "이유 모름"})`).join(", ")}`, { ms: 12000 });
+  else toast(added ? `동기화 끝: 새 메일 ${fmtNum(added)}통` : "동기화 끝: 새 메일 없음");
+  if (added && currentTab() === "mail") refresh({ keepPage: true }).catch((e) => toast(e.message));
 }
 function ago(iso) {
   const m = Math.floor((Date.now() - Date.parse(iso)) / 60_000);
@@ -554,11 +579,23 @@ function renderCacheStatus() {
           ? ago(times[0])
           : `마지막 동기화 ${ago(times[0])}`
         : "";
+  // 맞추는 중에는 계정마다 진행을, 이미 실패한 계정은 이유를 한 줄씩
   const lines =
     syncing.length && !short
-      ? el("span", { class: "cache-lines" }, ...syncing.map((a) => el("span", {}, `${accountName(a.account)} ${a.foldersDone}/${a.foldersTotal} 폴더`)))
+      ? el(
+          "span",
+          { class: "cache-lines" },
+          ...syncing.map((a) => el("span", {}, `${accountName(a.account)} ${a.foldersDone}/${a.foldersTotal} 폴더`)),
+          ...failed.map((a) => el("span", { class: "cache-failed" }, `${accountName(a.account)} 실패 (${a.error ?? "이유 모름"})`)),
+        )
       : "";
   put(p, el("span", { class: "dot", "aria-hidden": "true" }), text, lines);
+  const btn = document.getElementById("cache-sync");
+  btn.hidden = false;
+  btn.disabled = syncing.length > 0;
+  btn.setAttribute("aria-label", syncing.length ? "동기화 중" : "지금 동기화");
+  btn.querySelector(".cache-sync-label").textContent = syncing.length ? "동기화 중…" : "지금 동기화";
+  btn.classList.toggle("busy", syncing.length > 0);
 }
 
 // ───────────── 검색 조건 ─────────────
@@ -2001,6 +2038,7 @@ async function main() {
   showTab(location.hash.slice(1) || "mail");
   initSideCollapsed();
   watchLayout();
+  document.getElementById("cache-sync").addEventListener("click", () => void syncNow());
   void pollCacheStatus();
   renderSkeleton();
   // 목록과 폴더 수(STATUS)를 함께 읽습니다. 폴더 수는 폴더가 많으면 조금 걸립니다.

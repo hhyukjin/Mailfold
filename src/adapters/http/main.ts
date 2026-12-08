@@ -50,19 +50,17 @@ async function main() {
   });
   // header cache를 background로 채웁니다. 요청은 그동안에도 받습니다 (warm은 조각마다 연결을 놓아 화면 요청이 끼어듦).
   // 그 뒤 5분마다 다시 맞춥니다 (새 메일 header만 받고 지워진 메일 정리, 읽음·별표는 화면이 볼 때 새로 받음).
-  let warming = false;
+  // 웹 UI의 "지금 동기화"와 같은 syncAll을 써서, 이미 돌고 있으면 겹쳐 시작하지 않습니다.
   const warm = (first: boolean) => {
-    if (warming) return;
-    warming = true;
-    void app.service
-      .warmCache()
+    const { started, done } = app.service.syncAll();
+    if (!started) return;
+    void done
       .then((r) => {
         const done = r.accounts.map((a) => `${a.account} +${a.added}`).join(", ");
         const failed = r.partial.map((p) => `${p.account}: ${p.error}`).join("; ");
         if (first || failed || r.accounts.some((a) => a.added > 0)) console.error(`[mailfold] cache 준비됨 (${done})${failed ? ` 실패: ${failed}` : ""}`);
       })
-      .catch((e) => console.error(`[mailfold] cache 준비 실패: ${e instanceof Error ? e.message : e}`))
-      .finally(() => (warming = false));
+      .catch((e) => console.error(`[mailfold] cache 준비 실패: ${e instanceof Error ? e.message : e}`));
   };
   warm(true);
   setInterval(() => warm(false), 5 * 60_000).unref();

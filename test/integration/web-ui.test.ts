@@ -63,6 +63,57 @@ describe("웹 UI (로컬 모드)", () => {
     expect(js).toContain("/api/cache-status");
   });
 
+  it("POST /api/cache-sync: 곧바로 돌아오고 background로 모든 계정을 맞춤, 돌고 있으면 겹쳐 시작하지 않음, 계정별 실패는 상태에", async () => {
+    const { base, json, naver, gmail, post, service } = await start();
+    const warmed: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    Object.assign(gmail, { warm: async (folder: string) => (warmed.push(folder), await gate, { added: 1, updated: 0, removed: 0 }) });
+    Object.assign(naver, { warm: async () => { throw new Error("로그인 실패"); } });
+    // CSRF: Origin·x-mailfold header 없으면 거부
+    expect((await post("/api/cache-sync", {}, {})).status).toBe(403);
+    expect(await json(post("/api/cache-sync", {}))).toEqual({ started: true });
+    await new Promise((r) => setTimeout(r, 20));
+    expect((await json(fetch(`${base}/api/cache-status`))).accounts[1]).toMatchObject({ account: "gmail2", state: "syncing" });
+    // 두 번째 누름과 5분 자동 동기화(syncAll)는 진행 중인 것을 따라감
+    expect(await json(post("/api/cache-sync", {}))).toEqual({ started: false });
+    const auto = service.syncAll();
+    expect(auto.started).toBe(false);
+    release();
+    await auto.done;
+    expect(new Set(warmed).size).toBe(warmed.length); // 같은 폴더를 겹쳐 받지 않음 (한 번씩만)
+    const end = (await json(fetch(`${base}/api/cache-status`))).accounts;
+    expect(end[0]).toMatchObject({ account: "naver1", state: "failed", error: expect.stringContaining("로그인 실패") });
+    expect(end[1]).toMatchObject({ account: "gmail2", state: "ready" });
+    // 끝난 뒤에는 다시 시작할 수 있음
+    expect(await json(post("/api/cache-sync", {}))).toEqual({ started: true });
+    await service.syncAll().done;
+
+    const html = await (await fetch(`${base}/ui`)).text();
+    const js = await (await fetch(`${base}/ui/app.js`)).text();
+    expect(html).toMatch(/id="cache-sync"[^>]*type="button"/);
+    expect(js).toContain("/api/cache-sync");
+  });
+
+  it("syncAll: 계정 추가 직후처럼 따로 맞추는 중인 계정은 건너뜀", async () => {
+    const { naver, gmail, service } = await start();
+    const seen: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    Object.assign(gmail, { warm: async () => (seen.push("gmail2"), await gate, { added: 0, updated: 0, removed: 0 }) });
+    Object.assign(naver, { warm: async () => (seen.push("naver1"), { added: 0, updated: 0, removed: 0 }) });
+    const single = service.warmCache(["gmail2"]);
+    await new Promise((r) => setTimeout(r, 20));
+    const before = seen.length;
+    const r = service.syncAll();
+    expect(r.started).toBe(true);
+    const out = await r.done;
+    expect(out.accounts.map((a) => a.account)).toEqual(["naver1"]);
+    expect(seen.slice(before).every((id) => id === "naver1")).toBe(true);
+    release();
+    await single;
+  });
+
   it("/ui는 정적 파일을 보안 header와 함께 준다", async () => {
     const { base } = await start();
     const html = await fetch(`${base}/ui`);

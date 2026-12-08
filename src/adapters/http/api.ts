@@ -117,6 +117,12 @@ export function createApi(service: MailService, bulk: BulkService, settings: UiS
     },
     // 계정 닉네임·색 (data/ui-settings.json). 색은 팔레트 id만 받습니다.
     "/api/ui-settings": (b) => settings.update(b),
+    // 지금 동기화: background로 시작하고 곧바로 돌아옵니다. 진행은 /api/cache-status로 봅니다.
+    "/api/cache-sync": () => {
+      const { started, done } = service.syncAll();
+      done.catch(() => undefined); // 실패는 계정별로 cache-status에 남음
+      return { started };
+    },
     "/api/undo": async (b) => {
       const x = parse(schemas.undo, b);
       return presentJob(await bulk.undo(x.jobId));
