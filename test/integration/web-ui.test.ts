@@ -154,6 +154,49 @@ describe("웹 UI (로컬 모드)", () => {
     expect(js).not.toContain('"/api/plan"');
   });
 
+  it("쪽 넘김: cursor로 쪽마다 읽은 것 = 한 번에 읽은 것, 먼 쪽은 큰 걸음으로 건너뛰어도 같다", async () => {
+    const { post, json } = await start();
+    const filter = { folders: ["INBOX"] };
+    const all = (await json(post("/api/search", { filter, limit: 100 }))).items.map((m: { id: string }) => m.id);
+    expect(all).toHaveLength(9);
+    // 2통씩 쪽 넘김
+    const paged: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const r = await json(post("/api/search", { filter, limit: 2, ...(cursor ? { cursor } : {}) }));
+      paged.push(...r.items.map((m: { id: string }) => m.id));
+      cursor = r.nextCursor;
+    } while (cursor);
+    expect(paged).toEqual(all);
+    // 4쪽(7–8번째)으로 바로: 6통을 한 걸음에 읽고 그 cursor로 2통
+    const walk = await json(post("/api/search", { filter, limit: 6 }));
+    const page4 = await json(post("/api/search", { filter, limit: 2, cursor: walk.nextCursor }));
+    expect(page4.items.map((m: { id: string }) => m.id)).toEqual(all.slice(6, 8));
+  });
+
+  it("화면 구성: 쪽 넘김, 단축키 도움말, 검색 결과 모두 선택, 되돌리기 토스트", async () => {
+    const { base } = await start();
+    const html = await (await fetch(`${base}/ui`)).text();
+    expect(html).toMatch(/<nav id="pager" class="pager"[^>]*aria-label=/);
+    expect(html).toContain('id="pager-top"');
+    expect(html).toContain('id="select-banner"');
+    expect(html).toMatch(/<dialog id="help"[\s\S]*id="help-keys"/);
+    expect(html).toContain('id="toast-actions"');
+    expect(html).toContain('aria-describedby="kbd-hint"');
+    expect(html).not.toContain('id="more"'); // "더 보기" 대신 쪽 넘김
+    expect(html).not.toContain('id="job-status"'); // 결과는 토스트 하나로
+    const js = await (await fetch(`${base}/ui/app.js`)).text();
+    expect(js).toContain("/api/plan-filter");
+    expect(js).toContain("mailfold.pageSize");
+    expect(js).toContain('addEventListener("keydown"');
+    expect(js).toContain("aria-current");
+    expect(js).toContain("되돌리기");
+    expect(js).not.toContain("innerHTML");
+    const css = await (await fetch(`${base}/ui/app.css`)).text();
+    expect(css).toContain("--danger-bg");
+    expect(css).toContain(".pick-hit");
+  });
+
   it("ui: false면 /ui와 /api가 없다", async () => {
     const { base } = await start({ ui: false });
     expect((await fetch(`${base}/ui`)).status).toBe(404);

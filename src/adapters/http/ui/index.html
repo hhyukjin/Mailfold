@@ -33,13 +33,17 @@
     <div class="mail-main">
       <h2 id="view-title" class="view-title">전체 받은편지함</h2>
       <form id="search-form" class="searchbar" role="search"></form>
-      <div id="job-status" class="panel" hidden></div>
-      <div id="bulkbar" class="bulkbar"></div>
-      <p id="search-summary" class="muted"></p>
+      <div id="bulkbar" class="bulkbar" role="toolbar" aria-label="선택한 메일 작업"></div>
+      <div id="select-banner" class="select-banner" hidden></div>
+      <div class="list-head">
+        <p id="search-summary" class="muted" aria-live="polite"></p>
+        <nav id="pager-top" class="pager compact" aria-label="쪽 이동 (위)"></nav>
+      </div>
       <div class="split">
-        <div>
-          <ul id="results" class="list"></ul>
-          <button id="more" class="secondary" hidden>더 보기</button>
+        <div class="list-col">
+          <ul id="results" class="list mail-list" aria-label="메일 목록" aria-describedby="kbd-hint"></ul>
+          <nav id="pager" class="pager" aria-label="쪽 이동"></nav>
+          <p id="kbd-hint" class="muted kbd-hint">키보드: ↑↓ 이동 · Enter 열기 · x 선택 · ? 단축키 모두 보기</p>
         </div>
         <article id="detail" class="detail" hidden></article>
       </div>
@@ -57,11 +61,19 @@
   </section>
 
   <section id="tab-jobs" class="tab" hidden>
-    <p class="muted">이 server를 켠 뒤 실행한 일괄 작업입니다. 되돌리기는 기록(data/audit.jsonl)을 따라 원래 폴더·표시로 돌립니다 (휴지통에서 꺼낸 메일은 받은편지함으로).</p>
+    <p class="muted">Mailfold를 켠 뒤 한 작업입니다. 되돌리기를 누르면 원래 폴더와 읽음·별표 표시로 돌아갑니다 (휴지통에서 꺼낸 메일은 받은편지함으로).</p>
     <ul id="jobs" class="list"></ul>
   </section>
 </main>
-<div id="toast" role="status" aria-live="polite"></div>
+<div id="toast" role="status" aria-live="polite"><span id="toast-text"></span><span id="toast-actions"></span></div>
+<dialog id="help" aria-labelledby="help-title">
+  <form method="dialog">
+    <h2 id="help-title">키보드 단축키</h2>
+    <p class="muted">검색 칸에 글자를 쓰는 동안에는 단축키가 꺼집니다.</p>
+    <dl id="help-keys" class="keys"></dl>
+    <menu><button value="close">닫기</button></menu>
+  </form>
+</dialog>
 <dialog id="confirm">
   <form method="dialog">
     <div id="confirm-text"></div>

@@ -7,25 +7,48 @@ const ACTIONS = {
   unflag: "별표 해제",
   archive: "보관",
   move: "폴더로 이동",
-  trash: "휴지통으로",
+  trash: "휴지통으로 이동",
   restore: "휴지통에서 복원",
 };
 const REASONS = {
-  flagged: "별표",
-  important: "Gmail 중요",
-  recent: "최근 7일",
+  flagged: "별표 메일",
+  important: "Gmail 중요 메일",
+  recent: "최근 7일 메일",
   duplicate: "Gmail 같은 메일(다른 label 사본)",
-  notInInbox: "받은편지함 밖 (Gmail 보관 대상 아님)",
-  alreadyThere: "이미 그 폴더",
-  missing: "이미 없어진 메일",
+  notInInbox: "받은편지함 밖 메일 (Gmail 보관 대상 아님)",
+  alreadyThere: "이미 그 폴더에 있는 메일",
+  missing: "그 사이 없어진 메일",
 };
 const STATUS = { running: "실행 중", done: "완료", partial: "일부 실패", failed: "실패" };
+const ROLE_LABELS = { inbox: "받은편지함", sent: "보낸편지함", drafts: "임시보관함", trash: "휴지통", junk: "스팸", archive: "보관함", all: "전체보관함", flagged: "별표", important: "중요" };
+/** 계정 구분 점 색 (계정 순서대로). 외형 개편(B)에서 바뀔 수 있습니다. */
+const ACCOUNT_COLORS = 6;
 /** 네이버는 IMAP에 폴더마다 최신 5,000통만 보입니다 (docs/architecture.md §6.3). */
 const IMAP_VISIBLE_LIMIT = 5000;
-const PAGE = 50;
+const PAGE_SIZES = [25, 50, 100];
+const PAGE_KEY = "mailfold.pageSize";
+const SIDE_KEY = "mailfold.sidebarCollapsed";
+/** 먼 쪽으로 건너뛸 때 한 번에 읽는 수 (서버 최대 100) */
+const WALK_STEP = 100;
+
+const KEYS = [
+  ["↓ / j", "다음 메일"],
+  ["↑ / k", "이전 메일"],
+  ["Shift + ↓ / ↑", "선택하며 이동 (범위 선택)"],
+  ["Enter / o", "메일 열기"],
+  ["x / Space", "선택 켜기·끄기"],
+  ["r", "읽음 ↔ 안 읽음"],
+  ["s", "별표 켜기·끄기"],
+  ["e", "보관"],
+  ["# / Delete", "휴지통으로 (확인 창)"],
+  ["] / PageDown", "다음 쪽"],
+  ["[ / PageUp", "이전 쪽"],
+  ["/", "검색 칸으로"],
+  ["Esc", "본문 닫기 → 선택 해제"],
+  ["?", "이 도움말"],
+];
 
 const state = { accounts: [], folders: {}, open: new Set(), partial: [], foldersLoaded: false, stale: false, sideCollapsed: false };
-const SIDE_KEY = "mailfold.sidebarCollapsed";
 
 // ───────────── 도우미 ─────────────
 
@@ -49,49 +72,73 @@ function put(node, ...kids) {
 
 async function api(path, body) {
   const init = body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json", "x-mailfold": "1" }, body: JSON.stringify(body) };
-  const r = await fetch(path, init);
+  let r;
+  try {
+    r = await fetch(path, init);
+  } catch {
+    throw new Error("Mailfold에 연결하지 못했습니다. 터미널에서 npm run mcp:http 가 켜져 있는지 확인한 뒤 다시 시도해 주세요.");
+  }
   const data = await r.json().catch(() => ({}));
   if (!r.ok) {
     const e = data.error ?? {};
-    throw new Error(`${e.message ?? `오류 (${r.status})`}${e.hint ? ` ${e.hint}` : ""}`);
+    throw new Error(`${e.message ?? `요청이 실패했습니다 (${r.status}).`}${e.hint ? ` ${e.hint}` : ""}`);
   }
   return data;
 }
 
-let toastTimer;
-function toast(msg) {
+// 알림(토스트): 버튼을 붙일 수 있고, 마우스를 올리면 사라지지 않습니다.
+const toastState = { timer: undefined, ms: 0 };
+function toast(msg, { actions = [], ms = 6000, sticky = false } = {}) {
   const t = document.getElementById("toast");
-  t.textContent = msg;
+  document.getElementById("toast-text").textContent = msg;
+  put(document.getElementById("toast-actions"), actions.map((a) => el("button", { class: "toast-btn", onclick: () => (hideToast(), a.run()) }, a.label)));
   t.classList.add("show");
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove("show"), 5000);
+  clearTimeout(toastState.timer);
+  toastState.ms = sticky ? 0 : ms;
+  if (toastState.ms) toastState.timer = setTimeout(hideToast, toastState.ms);
+}
+function hideToast() {
+  clearTimeout(toastState.timer);
+  document.getElementById("toast").classList.remove("show");
 }
 
-/** 확인 창. lines는 문자열 배열 (첫 줄은 굵게, 나머지는 문단). */
+/** 확인 창. lines는 문자열(문단) 또는 노드 배열 (첫 줄은 굵게). */
 function confirmDialog(lines, okLabel = "실행", danger = true) {
   const d = document.getElementById("confirm");
-  put(document.getElementById("confirm-text"), [lines].flat().map((l, i) => el(i === 0 ? "strong" : "p", {}, l)));
+  put(document.getElementById("confirm-text"), [lines].flat().filter(Boolean).map((l, i) => (l instanceof Node ? l : el(i === 0 ? "strong" : "p", {}, l))));
   const ok = document.getElementById("confirm-ok");
   ok.textContent = okLabel;
   ok.className = danger ? "danger" : "";
   d.showModal();
+  ok.focus();
   return new Promise((resolve) => d.addEventListener("close", () => resolve(d.returnValue === "ok"), { once: true }));
 }
 
-const fmtDate = (iso) => new Date(iso).toLocaleString("ko-KR", { year: "2-digit", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+/** 날짜: 오늘은 시각만, 올해는 월·일, 그 전은 연·월·일. 전체 날짜는 title로. */
+function fmtShortDate(iso) {
+  const d = new Date(iso);
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString("ko-KR", { hour: "numeric", minute: "2-digit" });
+  if (d.getFullYear() === now.getFullYear()) return `${d.getMonth() + 1}월 ${d.getDate()}일`;
+  return `${d.getFullYear()}. ${d.getMonth() + 1}. ${d.getDate()}.`;
+}
+const fmtDate = (iso) => new Date(iso).toLocaleString("ko-KR", { year: "numeric", month: "long", day: "numeric", weekday: "short", hour: "numeric", minute: "2-digit" });
 const fmtBytes = (n) => (n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`);
 const fmtNum = (n) => (n ?? 0).toLocaleString("ko-KR");
 const fromText = (f) => (f.name ? `${f.name} <${f.address}>` : f.address);
+const fromName = (f) => f.name || f.address;
 const accountInfo = (id) => state.accounts.find((a) => a.id === id) ?? { id };
 const accountName = (id) => accountInfo(id).alias || id;
+const accountColor = (id) => `acct-c${Math.max(0, state.accounts.findIndex((a) => a.id === id)) % ACCOUNT_COLORS}`;
 const isNaver = (id) => accountInfo(id).provider === "naver";
+const isTyping = (t) => t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
 
 async function guard(btn, fn) {
   if (btn) btn.disabled = true;
   try {
     return await fn();
   } catch (e) {
-    toast(e.message);
+    toast(e.message, { ms: 10000 });
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -106,7 +153,6 @@ async function foldersOf(accountId) {
 }
 const folderOf = (accountId, path) => state.folders[accountId]?.find((f) => f.path === path);
 const isInbox = (accountId, path) => path === "INBOX" || folderOf(accountId, path)?.role === "inbox";
-const ROLE_LABELS = { inbox: "받은편지함", sent: "보낸편지함", drafts: "임시보관함", trash: "휴지통", junk: "스팸", archive: "보관함", all: "전체보관함", flagged: "별표", important: "중요" };
 /** 폴더 이름: 역할이 있으면 한국어 이름(서버 경로는 title로), 없으면 경로 그대로. */
 const folderLabel = (accountId, path) => (path === "INBOX" ? "받은편지함" : ROLE_LABELS[folderOf(accountId, path)?.role] ?? path);
 
@@ -127,6 +173,7 @@ function showTab(name) {
   }
   history.replaceState(null, "", name === "mail" ? location.pathname : `#${name}`);
 }
+const currentTab = () => document.querySelector(".tab:not([hidden])")?.id.replace("tab-", "");
 
 // ───────────── 사이드바: 계정과 폴더 ─────────────
 
@@ -151,11 +198,12 @@ function naverNote(accountId, f) {
   return null;
 }
 
-function sideItem({ account, folder, label, sub, f, extraClass = "" }) {
+function sideItem({ account, folder, label, sub, f, extraClass = "", dot }) {
   const current = view.account === account && view.folder === folder;
   return el(
     "button",
     { class: `side-item ${extraClass}`, "aria-current": current ? "true" : null, title: sub ?? label, onclick: () => go({ account, folder }) },
+    dot ? el("span", { class: `acct-dot ${accountColor(account)}`, "aria-hidden": "true" }) : null,
     el("span", { class: "side-label" }, label, sub ? el("small", {}, sub) : null),
     counts(f),
   );
@@ -174,7 +222,7 @@ function sideMini({ account, label, f }) {
   return el(
     "button",
     { class: "side-mini", "aria-current": current ? "true" : null, "aria-label": spoken, title: spoken, onclick: () => go({ account, folder: "INBOX" }) },
-    el("span", { class: "mini-name" }, label),
+    el("span", { class: "mini-name" }, account ? el("span", { class: `acct-dot ${accountColor(account)}`, "aria-hidden": "true" }) : null, label),
     counts(f),
   );
 }
@@ -189,23 +237,26 @@ function setSideCollapsed(on, { save = true } = {}) {
   btn.title = on ? "사이드바 펼치기" : "사이드바 접기";
   btn.querySelector(".side-collapse-icon").textContent = on ? "»" : "«";
   btn.querySelector(".side-collapse-text").textContent = on ? "" : "접기";
-  if (save) {
-    try {
-      localStorage.setItem(SIDE_KEY, on ? "1" : "0");
-    } catch {
-      /* 저장할 수 없으면 이번만 */
-    }
-  }
+  if (save) store(SIDE_KEY, on ? "1" : "0");
   renderSidebar();
+}
+function store(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    /* 저장할 수 없으면 이번만 */
+  }
+}
+function recall(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
 }
 
 function initSideCollapsed() {
-  let saved = null;
-  try {
-    saved = localStorage.getItem(SIDE_KEY);
-  } catch {
-    /* 읽을 수 없으면 기본값 */
-  }
+  const saved = recall(SIDE_KEY);
   const narrow = matchMedia("(max-width: 760px)").matches;
   document.getElementById("side-collapse").addEventListener("click", () => setSideCollapsed(!state.sideCollapsed));
   setSideCollapsed(saved === null ? narrow : saved === "1", { save: false });
@@ -236,18 +287,19 @@ function renderSidebar() {
           "data-toggle-for": a.id,
           "aria-expanded": open ? "true" : "false",
           "aria-label": `${accountName(a.id)} 폴더 ${open ? "접기" : "펼치기"}`,
+          title: `폴더 ${open ? "접기" : "펼치기"}`,
           onclick: () => {
             if (open) state.open.delete(a.id);
             else state.open.add(a.id);
             renderSidebar();
           },
         },
-        "›",
+        el("span", { class: "toggle-icon", "aria-hidden": "true" }, "›"),
       );
       return el(
         "div",
         { class: "side-account" },
-        el("div", { class: "side-row" }, toggle, sideItem({ account: a.id, folder: "INBOX", label: accountName(a.id), sub: a.email || a.id, f: inboxOf(a.id) })),
+        el("div", { class: "side-row" }, toggle, sideItem({ account: a.id, folder: "INBOX", label: accountName(a.id), sub: a.email || a.id, f: inboxOf(a.id), dot: true })),
         open
           ? el(
               "ul",
@@ -256,13 +308,13 @@ function renderSidebar() {
                 ? folders
                     .filter((f) => !isInbox(a.id, f.path))
                     .map((f) => el("li", {}, sideItem({ account: a.id, folder: f.path, label: folderLabel(a.id, f.path), sub: f.path, f, extraClass: "sub" }), naverNote(a.id, f)))
-                : el("li", { class: "muted" }, state.foldersLoaded ? "폴더를 불러오지 못했습니다." : "불러오는 중…"),
+                : el("li", { class: "muted" }, state.foldersLoaded ? "폴더를 불러오지 못했습니다. 새로고침해 보세요." : "불러오는 중…"),
               el("li", {}, sideItem({ account: a.id, folder: "", label: "모든 폴더", sub: "휴지통·스팸 제외 (Gmail은 전체보관함)", extraClass: "sub" })),
             )
           : null,
       );
     }),
-    ...state.partial.map((p) => el("div", { class: "warn" }, `${p.account}: ${p.error}`)),
+    ...state.partial.map((p) => el("div", { class: "warn" }, `${p.account}: ${p.error} — 계정 설정(비밀번호·IMAP 사용)과 네트워크를 확인해 주세요. 다른 계정은 그대로 볼 수 있습니다.`)),
   );
   if (focused) side.querySelector(`[data-toggle-for="${CSS.escape(focused)}"]`)?.focus();
 }
@@ -273,7 +325,7 @@ async function loadSidebar() {
     for (const a of r.accounts) state.folders[a.account] = a.folders;
     state.partial = r.partial ?? [];
   } catch (e) {
-    toast(e.message);
+    toast(e.message, { ms: 10000 });
   }
   state.foldersLoaded = true;
   renderSidebar();
@@ -285,7 +337,7 @@ const form = {};
 
 function buildSearchForm() {
   const f = document.getElementById("search-form");
-  form.from = el("input", { name: "from", placeholder: "보낸 사람 (이름·주소 일부)", "aria-label": "보낸 사람" });
+  form.from = el("input", { name: "from", placeholder: "보낸 사람 (이름·주소 일부)", "aria-label": "보낸 사람", title: "검색 칸으로: /" });
   form.subject = el("input", { name: "subject", placeholder: "제목 일부", "aria-label": "제목" });
   form.account = el("select", { name: "account" }, el("option", { value: "" }, "모든 계정"), state.accounts.map((a) => el("option", { value: a.id }, a.alias ? `${a.alias} (${a.id})` : a.id)));
   form.folder = el("select", { name: "folder" });
@@ -321,7 +373,8 @@ async function fillFolderSelect(accountId, selected) {
   if (accountId) {
     for (const f of await foldersOf(accountId).catch(() => [])) {
       if (isInbox(accountId, f.path)) continue;
-      opts.push(el("option", { value: f.path }, folderLabel(accountId, f.path) === f.path ? f.path : `${folderLabel(accountId, f.path)} (${f.path})`));
+      const label = folderLabel(accountId, f.path);
+      opts.push(el("option", { value: f.path }, label === f.path ? f.path : `${label} (${f.path})`));
     }
   }
   put(form.folder, opts);
@@ -342,7 +395,7 @@ function currentFilter() {
 }
 const hasCriteria = () => Boolean(form.from.value.trim() || form.subject.value.trim() || form.after.value || form.before.value || form.unread.value);
 
-/** 보는 곳(계정·폴더)을 바꾸고 지금 검색 조건으로 목록을 새로 읽습니다. */
+/** 보는 곳(계정·폴더)을 바꾸고 지금 검색 조건으로 1쪽부터 읽습니다. */
 async function go(next, { clear = false } = {}) {
   if (clear) {
     for (const k of ["from", "subject", "after", "before", "unread"]) form[k].value = "";
@@ -355,98 +408,313 @@ async function go(next, { clear = false } = {}) {
   if (view.account && view.folder !== "INBOX") state.open.add(view.account);
   renderSidebar();
   document.getElementById("view-title").textContent = viewTitle();
-  document.getElementById("detail").hidden = true;
-  document.getElementById("job-status").hidden = true;
-  await runSearch(false);
+  closeDetail();
+  await newSearch();
 }
 
 function viewTitle() {
   const where = view.account ? `${accountName(view.account)} · ${view.folder ? folderLabel(view.account, view.folder) : "모든 폴더"}` : view.folder ? "전체 받은편지함" : "모든 계정 · 모든 폴더";
   return hasCriteria() ? `${where} · 검색 결과` : where;
 }
+/** 목록 줄에 폴더 이름을 보여 줄지 (받은편지함만 볼 때는 숨김) */
+const showFolderInRow = () => view.folder !== "INBOX";
+const showAccountInRow = () => !view.account;
+/** 지금 보는 곳이 휴지통인지 (검색 결과 모두 선택 → 복원) */
+const viewIsTrash = () => Boolean(view.account && view.folder && folderOf(view.account, view.folder)?.role === "trash");
 
-// ───────────── 목록, 선택, 본문 ─────────────
+// ───────────── 목록과 쪽 넘김 ─────────────
 
-const list = { filter: {}, cursor: undefined, items: new Map(), selected: new Set() };
+/**
+ * 쪽 넘김. 서버 cursor는 "폴더별로 UID 순서에서 몇 통 썼는지"라 순서대로만 넘길 수 있습니다 (architecture §8.3).
+ * 그래서 "몇 번째 메일부터"(offset)별 cursor를 저장해 두고, 가 본 쪽은 바로, 안 가 본 먼 쪽은 사이를 100통씩 읽어 가며 갑니다.
+ */
+const list = {
+  filter: {},
+  pageSize: 50,
+  page: 1,
+  total: 0,
+  cursors: new Map([[0, undefined]]), // offset → cursor
+  items: [], // 지금 쪽의 메일
+  selected: new Map(), // id → 메일 요약 (쪽을 넘겨도 유지)
+  allResults: false, // "검색 결과 N통 모두 선택"
+  focus: -1, // 키보드로 고른 줄 (지금 쪽 안의 번호)
+  anchor: -1,
+  openId: undefined,
+  loading: 0,
+  walkAbort: undefined,
+};
+const pageCount = () => Math.max(1, Math.ceil(list.total / list.pageSize));
 
-async function runSearch(append) {
-  if (!append) {
-    list.filter = currentFilter();
-    list.cursor = undefined;
-    list.items.clear();
-    list.selected.clear();
-    put(document.getElementById("results"));
-    document.getElementById("search-summary").textContent = "불러오는 중…";
-    renderBulkbar();
+async function newSearch() {
+  list.filter = currentFilter();
+  list.cursors = new Map([[0, undefined]]);
+  list.selected.clear();
+  list.allResults = false;
+  list.total = 0;
+  await gotoPage(1);
+}
+
+/** offset 위치의 cursor를 구합니다. 모르면 가장 가까운 앞 위치에서 100통씩 읽어 가며 저장합니다. */
+async function cursorAt(offset, seq) {
+  if (list.cursors.has(offset)) return list.cursors.get(offset);
+  let from = 0;
+  for (const k of list.cursors.keys()) if (k <= offset && k > from) from = k;
+  let cursor = list.cursors.get(from);
+  while (from < offset) {
+    if (seq !== list.loading) throw new Error("__superseded");
+    const step = Math.min(WALK_STEP, offset - from);
+    renderSkeleton(`${fmtNum(from)}번째 메일까지 읽음 · ${fmtNum(offset)}번째로 가는 중…`);
+    const r = await api("/api/search", { filter: list.filter, limit: step, ...(cursor ? { cursor } : {}) });
+    list.total = r.total;
+    from += r.items.length;
+    cursor = r.nextCursor;
+    if (!cursor || r.items.length === 0) break;
+    list.cursors.set(from, cursor);
   }
-  const r = await api("/api/search", { filter: list.filter, limit: PAGE, ...(append && list.cursor ? { cursor: list.cursor } : {}) });
-  list.cursor = r.nextCursor;
+  return from === offset ? cursor : null;
+}
+
+async function gotoPage(page, { keepFocus = false, scroll = false } = {}) {
+  const seq = ++list.loading;
+  page = Math.max(1, page);
+  const offset = (page - 1) * list.pageSize;
+  renderSkeleton();
+  try {
+    let cursor = await cursorAt(offset, seq);
+    if (cursor === null) {
+      // 메일이 줄어 그 쪽이 없어짐 → 마지막 쪽으로
+      page = pageCount();
+      cursor = await cursorAt((page - 1) * list.pageSize, seq);
+    }
+    if (seq !== list.loading) return;
+    const r = await api("/api/search", { filter: list.filter, limit: list.pageSize, ...(cursor ? { cursor } : {}) });
+    if (seq !== list.loading) return;
+    list.total = r.total;
+    list.page = page;
+    list.items = r.items;
+    if (r.nextCursor) list.cursors.set((page - 1) * list.pageSize + r.items.length, r.nextCursor);
+    if (r.items.length === 0 && page > 1) return gotoPage(page - 1, { keepFocus });
+    list.focus = !list.items.length ? -1 : keepFocus ? Math.min(Math.max(list.focus, 0), list.items.length - 1) : 0;
+    renderList(r);
+    if (scroll) {
+      // 쪽을 넘기면 목록 맨 위가 보이게 (이미 보이면 그대로)
+      const top = document.querySelector(".list-head").getBoundingClientRect().top;
+      if (top < 0) window.scrollBy({ top: top - 130 });
+    }
+  } catch (e) {
+    if (e.message === "__superseded") return;
+    renderListError(e.message, () => gotoPage(page));
+  }
+}
+
+function renderSkeleton(note = "불러오는 중…") {
+  // 키보드로 목록을 쓰던 중이면, 다시 그린 뒤 focus를 목록 줄로 돌려줍니다.
+  if (document.getElementById("results").contains(document.activeElement)) list.refocus = true;
+  document.getElementById("search-summary").textContent = note;
+  put(document.getElementById("results"), Array.from({ length: Math.min(8, list.pageSize) }, () => el("li", { class: "skeleton", "aria-hidden": "true" }, el("span"), el("span"))));
+  document.getElementById("results").setAttribute("aria-busy", "true");
+}
+
+function renderListError(msg, retry) {
+  document.getElementById("results").removeAttribute("aria-busy");
+  document.getElementById("search-summary").textContent = "";
+  put(
+    document.getElementById("results"),
+    el("li", { class: "plain empty" }, el("strong", {}, "메일 목록을 불러오지 못했습니다."), el("p", {}, msg), el("button", { class: "secondary", onclick: (e) => guard(e.currentTarget, retry) }, "다시 시도")),
+  );
+  renderPager();
+}
+
+function renderList(r) {
   const ul = document.getElementById("results");
-  for (const m of r.items) {
-    if (list.items.has(m.id)) continue;
-    list.items.set(m.id, m);
-    ul.append(messageRow(m));
+  ul.removeAttribute("aria-busy");
+  if (!list.items.length) {
+    put(
+      ul,
+      el(
+        "li",
+        { class: "plain empty" },
+        el("strong", {}, "조건에 맞는 메일이 없습니다."),
+        el("p", {}, hasCriteria() ? "조건을 줄이거나 기간을 넓혀 보세요. 다른 계정·폴더는 왼쪽에서 고를 수 있습니다." : "이 폴더는 비어 있습니다."),
+        hasCriteria() ? el("button", { class: "secondary", onclick: (e) => guard(e.currentTarget, () => go({ account: view.account, folder: view.folder }, { clear: true })) }, "검색 조건 지우기") : null,
+      ),
+    );
+  } else {
+    put(ul, list.items.map((m, i) => messageRow(m, i)));
+    if (list.refocus) setFocus(list.focus);
   }
-  if (!list.items.size) put(ul, el("li", { class: "plain muted" }, "메일이 없습니다."));
-  const notes = [...(r.notes ?? []), ...(r.partial ?? []).map((p) => `${p.account}: ${p.error}`)];
-  document.getElementById("search-summary").textContent = `${fmtNum(r.total)}통 중 ${fmtNum(list.items.size)}통 표시 (최신순)${notes.length ? ` · ${notes.join(" / ")}` : ""}`;
-  document.getElementById("more").hidden = !r.nextCursor;
+  list.refocus = false;
+  const from = (list.page - 1) * list.pageSize;
+  const notes = [...(r?.notes ?? []), ...(r?.partial ?? []).map((p) => `${p.account}: ${p.error}`)];
+  document.getElementById("search-summary").textContent = list.items.length
+    ? `${fmtNum(from + 1)}–${fmtNum(from + list.items.length)} / 전체 ${fmtNum(list.total)}통${notes.length ? ` · ${notes.join(" / ")}` : ""}`
+    : notes.join(" / ");
+  renderPager();
   renderBulkbar();
 }
 
-function messageRow(m) {
-  const box = el("input", { type: "checkbox", class: "pick", "aria-label": "선택" });
-  box.addEventListener("click", (e) => e.stopPropagation());
-  box.addEventListener("change", () => {
-    if (box.checked) list.selected.add(m.id);
-    else list.selected.delete(m.id);
-    box.closest("li").classList.toggle("picked", box.checked);
-    renderBulkbar();
+function messageRow(m, i) {
+  const checked = list.allResults || list.selected.has(m.id);
+  const box = el("input", { type: "checkbox", class: "pick", tabindex: "-1", "aria-label": `선택: ${m.subject || "(제목 없음)"}`, checked });
+  box.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (e.shiftKey && list.anchor >= 0) selectRange(list.anchor, i, box.checked);
+    else setPicked(i, box.checked);
+    list.anchor = i;
+    setFocus(i, false);
   });
-  return el(
+  const where = showFolderInRow() ? folderLabel(m.account, m.folder) : "";
+  const li = el(
     "li",
-    { class: `msg${m.unread ? " unread" : ""}`, "data-id": m.id, onclick: (e) => openMessage(m.id, e.currentTarget) },
-    box,
-    el("span", { class: "from" }, m.flagged ? el("span", { class: "star" }, "★ ") : null, fromText(m.from)),
-    el("span", { class: "when" }, fmtDate(m.date)),
+    {
+      class: `msg${m.unread ? " unread" : ""}${checked ? " picked" : ""}${list.openId === m.id ? " opened" : ""}`,
+      "data-id": m.id,
+      "data-index": String(i),
+      tabindex: i === list.focus ? "0" : "-1",
+      "aria-label": `${m.unread ? "안 읽음, " : ""}${m.flagged ? "별표, " : ""}${fromName(m.from)}, ${m.subject || "(제목 없음)"}, ${fmtDate(m.date)}${showAccountInRow() ? `, ${accountName(m.account)}` : ""}`,
+      title: `${fromText(m.from)}\n${fmtDate(m.date)} · ${fmtBytes(m.size)}${showAccountInRow() ? ` · ${accountName(m.account)}` : ""} · ${folderLabel(m.account, m.folder)}`,
+      onclick: () => {
+        setFocus(i, false);
+        openMessage(m.id);
+      },
+      onfocus: () => setFocus(i, false),
+    },
+    el("label", { class: "pick-hit", onclick: (e) => e.stopPropagation() }, box),
+    el("span", { class: "line1" },
+      showAccountInRow() ? el("span", { class: `acct-dot ${accountColor(m.account)}`, title: accountName(m.account), "aria-hidden": "true" }) : null,
+      el("span", { class: "from" }, fromName(m.from)),
+      showAccountInRow() ? el("span", { class: "acct" }, accountName(m.account)) : null,
+      where ? el("span", { class: "where" }, where) : null,
+      m.flagged ? el("span", { class: "star", "aria-hidden": "true", title: "별표" }, "★") : null,
+      el("span", { class: "when", title: fmtDate(m.date) }, fmtShortDate(m.date)),
+    ),
     el("span", { class: "subject" }, m.subject || "(제목 없음)"),
-    el("span", { class: "meta" }, el("span", { class: "acct" }, accountName(m.account)), ` ${folderLabel(m.account, m.folder)} · ${fmtBytes(m.size)}`),
+  );
+  return li;
+}
+
+const rowEls = () => [...document.querySelectorAll("#results li.msg")];
+
+function setFocus(i, move = true) {
+  const rows = rowEls();
+  if (!rows.length) return;
+  i = Math.max(0, Math.min(rows.length - 1, i));
+  list.focus = i;
+  rows.forEach((r, k) => r.setAttribute("tabindex", k === i ? "0" : "-1"));
+  if (move) {
+    rows[i].focus();
+    rows[i].scrollIntoView({ block: "nearest" });
+  }
+}
+
+function setPicked(i, on) {
+  const m = list.items[i];
+  if (!m) return;
+  if (list.allResults) exitAllResults();
+  if (on) list.selected.set(m.id, m);
+  else list.selected.delete(m.id);
+  const row = rowEls()[i];
+  if (row) {
+    row.classList.toggle("picked", on);
+    row.querySelector("input.pick").checked = on;
+  }
+  renderBulkbar();
+}
+function selectRange(a, b, on) {
+  const [lo, hi] = a < b ? [a, b] : [b, a];
+  for (let k = lo; k <= hi; k++) setPicked(k, on);
+}
+function setPage(on) {
+  if (list.allResults && !on) return clearSelection();
+  list.items.forEach((_, i) => setPicked(i, on));
+}
+function clearSelection() {
+  list.selected.clear();
+  list.allResults = false;
+  for (const r of rowEls()) {
+    r.classList.remove("picked");
+    r.querySelector("input.pick").checked = false;
+  }
+  renderBulkbar();
+}
+function exitAllResults() {
+  list.allResults = false;
+  // 지금 쪽의 메일만 선택된 상태로 돌아갑니다.
+  list.selected = new Map(list.items.map((m) => [m.id, m]));
+}
+
+function renderPager() {
+  const pages = pageCount();
+  const cur = list.page;
+  const btn = (label, page, attrs = {}) =>
+    el("button", { type: "button", class: "page-btn", disabled: page < 1 || page > pages || (page === cur && !attrs.current), "aria-current": attrs.current ? "page" : null, "aria-label": attrs.aria ?? `${page}쪽`, title: attrs.title, onclick: () => gotoPage(page, { scroll: true }) }, label);
+  const nums = new Set([1, pages, cur - 2, cur - 1, cur, cur + 1, cur + 2].filter((p) => p >= 1 && p <= pages));
+  const sorted = [...nums].sort((a, b) => a - b);
+  const parts = [];
+  sorted.forEach((p, k) => {
+    if (k > 0 && p - sorted[k - 1] > 1) parts.push(el("span", { class: "page-gap", "aria-hidden": "true" }, "…"));
+    parts.push(btn(String(p), p, p === cur ? { current: true, aria: `${p}쪽, 지금 쪽` } : { aria: `${p}쪽${list.cursors.has((p - 1) * list.pageSize) ? "" : " (읽어 가며 이동)"}` }));
+  });
+  const size = el("select", { "aria-label": "쪽당 메일 수", onchange: (e) => setPageSize(Number(e.currentTarget.value)) }, PAGE_SIZES.map((n) => el("option", { value: String(n), selected: n === list.pageSize }, `${n}통씩`)));
+  const show = list.total > 0;
+  put(
+    document.getElementById("pager"),
+    show
+      ? [
+          btn("‹ 이전", cur - 1, { aria: "이전 쪽", title: "이전 쪽 ([ 또는 PageUp)" }),
+          ...parts,
+          btn("다음 ›", cur + 1, { aria: "다음 쪽", title: "다음 쪽 (] 또는 PageDown)" }),
+          size,
+        ]
+      : [],
+  );
+  put(
+    document.getElementById("pager-top"),
+    show && pages > 1
+      ? [btn("‹", cur - 1, { aria: "이전 쪽", title: "이전 쪽 ([)" }), el("span", { class: "page-of" }, `${fmtNum(cur)} / ${fmtNum(pages)}쪽`), btn("›", cur + 1, { aria: "다음 쪽", title: "다음 쪽 (])" })]
+      : [],
   );
 }
 
-function setAll(on) {
-  for (const li of document.querySelectorAll("#results li.msg")) {
-    if (on) list.selected.add(li.dataset.id);
-    else list.selected.delete(li.dataset.id);
-    li.querySelector("input.pick").checked = on;
-    li.classList.toggle("picked", on);
-  }
-  renderBulkbar();
+function setPageSize(n) {
+  if (!PAGE_SIZES.includes(n)) return;
+  const firstShown = (list.page - 1) * list.pageSize;
+  list.pageSize = n;
+  store(PAGE_KEY, String(n));
+  gotoPage(Math.floor(firstShown / n) + 1);
 }
 
-const selectedMessages = () => [...list.selected].map((id) => list.items.get(id)).filter(Boolean);
+// ───────────── 선택 막대 ─────────────
+
+const selectedCount = () => (list.allResults ? list.total : list.selected.size);
+const selectedMessages = () => [...list.selected.values()];
 
 let bulkbarSeq = 0;
 async function renderBulkbar() {
   const seq = ++bulkbarSeq;
   const bar = document.getElementById("bulkbar");
-  const n = list.selected.size;
-  const shown = list.items.size;
-  const all = el("input", { type: "checkbox", "aria-label": "보이는 메일 모두 선택", checked: shown > 0 && n === shown, disabled: shown === 0 });
-  all.indeterminate = n > 0 && n < shown;
-  all.addEventListener("change", () => setAll(all.checked));
-  const head = el("label", { class: "check" }, all, n ? `${fmtNum(n)}통 선택` : "전체 선택");
+  const n = selectedCount();
+  const shown = list.items.length;
+  const pagePicked = list.allResults ? shown : list.items.filter((m) => list.selected.has(m.id)).length;
+  const all = el("input", { type: "checkbox", "aria-label": "이 쪽의 메일 모두 선택", checked: shown > 0 && pagePicked === shown, disabled: shown === 0 });
+  all.indeterminate = pagePicked > 0 && pagePicked < shown;
+  all.addEventListener("change", () => setPage(all.checked));
+  const head = el("label", { class: "check pick-all" }, all, n ? `${fmtNum(n)}통 선택` : "이 쪽 모두 선택");
+  renderSelectBanner(pagePicked, shown);
   if (!n) return put(bar, head);
 
-  const picked = selectedMessages();
-  const accts = [...new Set(picked.map((m) => m.account))];
-  // 이동할 폴더: 고른 메일의 모든 계정에 같은 이름으로 있는 폴더 (휴지통 제외)
+  // 선택한 메일의 계정들 (검색 결과 모두 선택이면 지금 보는 계정 또는 모든 계정)
+  const accts = list.allResults ? (view.account ? [view.account] : state.accounts.map((a) => a.id)) : [...new Set(selectedMessages().map((m) => m.account))];
   const lists = await Promise.all(accts.map((a) => foldersOf(a).catch(() => [])));
   if (seq !== bulkbarSeq) return; // 그 사이 선택이 바뀜
   const common = lists.length ? lists[0].filter((f) => f.role !== "trash" && lists.every((l) => l.some((g) => g.path === f.path && g.role !== "trash"))).map((f) => f.path) : [];
-  const dest = el("select", { "aria-label": "옮길 폴더", disabled: !common.length }, common.length ? common.map((p) => el("option", { value: p }, p)) : el("option", { value: "" }, "공통 폴더 없음"));
-  const allTrash = picked.length > 0 && picked.every((m) => folderOf(m.account, m.folder)?.role === "trash");
-  const btn = (action, label, cls = "secondary") => el("button", { class: cls, onclick: (e) => batch(e.currentTarget, action) }, label);
+  const dest = el(
+    "select",
+    { "aria-label": "옮길 폴더", disabled: !common.length },
+    common.length ? common.map((p) => el("option", { value: p }, accts.length === 1 ? folderLabel(accts[0], p) : p === "INBOX" ? "받은편지함" : p)) : el("option", { value: "" }, "공통 폴더 없음"),
+  );
+  const allTrash = list.allResults ? viewIsTrash() : selectedMessages().every((m) => folderOf(m.account, m.folder)?.role === "trash");
+  const b = (action, label, key, cls = "secondary") => el("button", { class: cls, title: key ? `${label} (${key})` : label, onclick: (e) => batch(e.currentTarget, action) }, label);
   put(
     bar,
     head,
@@ -454,99 +722,184 @@ async function renderBulkbar() {
       "div",
       { class: "actions" },
       allTrash
-        ? btn("restore", "복원 (받은편지함으로)", "")
+        ? b("restore", "복원 (받은편지함으로)", null, "")
         : [
-            btn("mark_read", "읽음"),
-            btn("mark_unread", "안 읽음"),
-            btn("flag", "☆ 별표"),
-            btn("unflag", "별표 해제"),
-            btn("archive", "보관"),
+            b("mark_read", "읽음", "r"),
+            b("mark_unread", "안 읽음", "r"),
+            b("flag", "☆ 별표", "s"),
+            b("unflag", "별표 해제", "s"),
+            b("archive", "보관", "e"),
             el("span", { class: "group" }, dest, el("button", { class: "secondary", disabled: !common.length, onclick: (e) => batch(e.currentTarget, "move", dest.value) }, "이동")),
-            btn("trash", "휴지통", "danger"),
+            b("trash", "휴지통", "#", "danger"),
           ],
-      el("button", { class: "plain-link", onclick: () => setAll(false) }, "선택 해제"),
+      el("button", { class: "plain-link", title: "선택 해제 (Esc)", onclick: () => clearSelection() }, "선택 해제"),
     ),
   );
 }
 
+function renderSelectBanner(pagePicked, shown) {
+  const banner = document.getElementById("select-banner");
+  if (list.allResults) {
+    banner.hidden = false;
+    put(banner, el("span", {}, `검색 결과 ${fmtNum(list.total)}통이 모두 선택되었습니다.`), el("button", { class: "plain-link", onclick: () => clearSelection() }, "선택 해제"));
+  } else if (shown > 0 && pagePicked === shown && list.total > shown) {
+    banner.hidden = false;
+    put(
+      banner,
+      el("span", {}, `이 쪽의 ${fmtNum(shown)}통이 선택되었습니다${list.selected.size > shown ? ` (다른 쪽 포함 ${fmtNum(list.selected.size)}통)` : ""}.`),
+      el("button", { class: "plain-link", onclick: () => ((list.allResults = true), renderList(), renderBulkbar()) }, `검색 결과 ${fmtNum(list.total)}통 모두 선택`),
+    );
+  } else {
+    banner.hidden = true;
+  }
+}
+
+// ───────────── 일괄 처리, 되돌리기 ─────────────
+
 /**
  * 선택한 메일 일괄 처리. 서버가 계획(plan)을 만들고(메일은 그대로), 확인 창에서 실행을 누르면 적용합니다.
- * 내부는 MCP plan_bulk_action/apply_plan과 같은 core(BulkService)라서 작업 기록에서 되돌릴 수 있습니다.
+ * - 고른 메일: /api/plan-ids (직접 고른 메일이라 보호 규칙으로 빼지 않음)
+ * - 검색 결과 모두: /api/plan-filter (MCP plan_bulk_action과 같은 규칙: 조건 필요, 최대 5,000통, 별표·중요·최근 7일 제외)
+ * 내부는 MCP와 같은 core(BulkService)라서 작업 기록에서 되돌릴 수 있습니다.
  */
 async function batch(btn, action, destination) {
-  const ids = [...list.selected];
-  if (!ids.length) return;
+  if (!selectedCount()) return;
   await guard(btn, async () => {
-    const p = await api("/api/plan-ids", { ids, action, ...(destination ? { destination } : {}) });
-    const excluded = Object.entries(p.excluded.reasons).map(([k, n]) => `${REASONS[k] ?? k} ${n}통`);
+    let p;
+    try {
+      p = list.allResults
+        ? await api("/api/plan-filter", { action, filter: list.filter, ...(destination ? { destination } : {}) })
+        : await api("/api/plan-ids", { ids: [...list.selected.keys()], action, ...(destination ? { destination } : {}) });
+    } catch (e) {
+      throw new Error(`실행하지 않았습니다. ${e.message}`);
+    }
+    const excluded = Object.entries(p.excluded.reasons).map(([k, n]) => `${REASONS[k] ?? k} ${fmtNum(n)}통`);
     if (p.totals.messages === 0) {
-      toast(`처리할 메일이 없습니다${excluded.length ? ` (${excluded.join(", ")})` : ""}.`);
+      toast(`처리할 메일이 없습니다${excluded.length ? ` (제외: ${excluded.join(", ")})` : ""}.`, { ms: 8000 });
       return;
     }
     const byAccount = Object.entries(p.totals.byAccount).map(([a, n]) => `${accountName(a)} ${fmtNum(n)}통`).join(", ");
+    const samples = (p.samples ?? []).slice(0, 3);
     const ok = await confirmDialog(
       [
-        `${fmtNum(p.totals.messages)}통 ${ACTIONS[action]}${p.destination ? ` (→ ${p.destination})` : ""}`,
+        `${fmtNum(p.totals.messages)}통을 ${ACTIONS[action]}${p.destination ? ` → ${folderLabel(Object.keys(p.totals.byAccount)[0], p.destination)}` : ""}`,
         `계정: ${byAccount}`,
-        excluded.length ? `제외: ${excluded.join(", ")}` : null,
+        samples.length
+          ? el("ul", { class: "samples", "aria-label": "처리할 메일 예시" }, samples.map((m) => el("li", {}, el("span", { class: "s-subj" }, m.subject || "(제목 없음)"), el("span", { class: "muted" }, ` — ${fromName(m.from)}`))), p.totals.messages > samples.length ? el("li", { class: "muted" }, `외 ${fmtNum(p.totals.messages - samples.length)}통`) : null)
+          : null,
+        excluded.length ? `빼고 처리: ${excluded.join(", ")}` : null,
         ...(p.warnings ?? []),
         ...(p.partial ?? []).map((w) => `${w.account}: ${w.error}`),
-        "실행한 뒤 작업 기록에서 되돌릴 수 있습니다. 영구 삭제는 하지 않습니다.",
-      ].filter(Boolean),
+        "실행한 뒤 바로 되돌릴 수 있습니다. 영구 삭제는 하지 않습니다.",
+      ],
       ACTIONS[action],
       action === "trash",
     );
     if (!ok) return;
-    let job = await api("/api/apply", { planId: p.planId, fingerprint: p.fingerprint });
-    const status = document.getElementById("job-status");
-    status.hidden = false;
-    for (;;) {
-      renderJob(status, job, false);
-      if (job.status !== "running") break;
-      await new Promise((r) => setTimeout(r, 1500));
-      job = await api(`/api/job?id=${encodeURIComponent(job.jobId)}`);
-    }
-    toast(`${ACTIONS[action]} ${STATUS[job.status]}: ${fmtNum(job.progress.done)}통 · 작업 기록에서 되돌릴 수 있습니다`);
-    await refresh();
+    const job = await followJob(await api("/api/apply", { planId: p.planId, fingerprint: p.fingerprint }), ACTIONS[action]);
+    afterChange(job, ACTIONS[action]);
   });
 }
 
-/** 메일을 바꾼 뒤 목록과 폴더 수를 다시 읽습니다. */
-async function refresh() {
-  state.folders = {};
-  await Promise.all([runSearch(false), loadSidebar()]);
+/** 작업이 끝날 때까지 토스트에 진행을 보여 줍니다. */
+async function followJob(job, label) {
+  while (job.status === "running") {
+    toast(`${label} 실행 중… ${fmtNum(job.progress.done)} / ${fmtNum(job.progress.total)}통`, { sticky: true });
+    await new Promise((r) => setTimeout(r, 1500));
+    job = await api(`/api/job?id=${encodeURIComponent(job.jobId)}`);
+  }
+  return job;
 }
 
-async function openMessage(id, row) {
-  for (const r of document.querySelectorAll("#results li.selected")) r.classList.remove("selected");
-  row?.classList.add("selected");
+/** 실행 결과 토스트 하나: 결과 + [되돌리기] (+ 문제가 있으면 [자세히]). 목록·폴더 수를 다시 읽습니다. */
+function afterChange(job, label) {
+  const p = job.progress;
+  const problems = p.failed > 0 || job.unrecoverable?.length;
+  const msg = `${label} ${STATUS[job.status] ?? job.status}: ${fmtNum(p.done)}통${p.skipped ? ` · 건너뜀 ${fmtNum(p.skipped)}` : ""}${p.failed ? ` · 실패 ${fmtNum(p.failed)}` : ""}`;
+  const actions = [];
+  if (job.jobId && job.kind === "apply" && p.done > 0) actions.push({ label: "되돌리기", run: () => undoJob(job.jobId, label) });
+  if (problems) actions.push({ label: "자세히", run: () => showTab("jobs") });
+  toast(msg, { actions, ms: 12000 });
+  clearSelection();
+  refresh({ keepPage: true }).catch((e) => toast(e.message));
+}
+
+async function undoJob(jobId, label = "작업") {
+  try {
+    const u = await followJob(await api("/api/undo", { jobId }), "되돌리기");
+    toast(`${label} 되돌림 ${STATUS[u.status] ?? u.status}: ${fmtNum(u.progress.done)}통${u.progress.skipped ? ` · 찾지 못해 건너뜀 ${fmtNum(u.progress.skipped)}` : ""}`, { ms: 8000 });
+  } catch (e) {
+    toast(`되돌리지 못했습니다. ${e.message} 작업 기록에서 다시 시도할 수 있습니다.`, { ms: 12000, actions: [{ label: "작업 기록", run: () => showTab("jobs") }] });
+  }
+  if (currentTab() === "mail") await refresh({ keepPage: true });
+  else state.stale = true;
+  if (currentTab() === "jobs") loadJobs();
+}
+
+/**
+ * 메일을 바꾼 뒤 목록과 폴더 수를 다시 읽습니다. 앞쪽에서 메일이 빠지면 쪽 경계가 밀리므로
+ * 저장한 cursor를 버리고 지금 쪽까지 다시 읽어 갑니다 (빈 쪽이면 앞 쪽으로).
+ */
+async function refresh({ keepPage = false } = {}) {
+  list.cursors = new Map([[0, undefined]]);
+  await Promise.all([gotoPage(keepPage ? list.page : 1, { keepFocus: true }), loadSidebar()]);
+  if (list.openId && !list.items.some((m) => m.id === list.openId)) closeDetail();
+}
+
+// ───────────── 한 통 처리 (본문 창, 키보드) ─────────────
+
+/** 한 통을 바로 처리 (update_messages). 결과 토스트에 되돌리기. 휴지통은 확인 창을 거칩니다. */
+async function single(m, action, extra = {}) {
+  if (action === "trash" && !(await confirmDialog([`"${m.subject || "(제목 없음)"}" 메일을 휴지통으로 옮길까요?`, `${fromName(m.from)} · ${accountName(m.account)}`, "옮긴 뒤 바로 되돌릴 수 있습니다. 영구 삭제는 하지 않습니다."], "휴지통으로"))) return;
+  const r = await api("/api/update", { ids: [m.id], action, ...extra });
+  if (r.ok === 0) throw new Error(`처리하지 못했습니다. ${r.failed[0]?.error ?? ""}`);
+  const actions = r.jobId ? [{ label: "되돌리기", run: () => undoJob(r.jobId, ACTIONS[action]) }] : [];
+  toast(`${ACTIONS[action]} 완료${r.notes?.length ? ` · ${r.notes.join(" ")}` : ""}`, { actions, ms: 12000 });
+  const next = r.moved?.[0]?.newId ?? (r.moved ? undefined : m.id);
+  if (list.openId === m.id) list.openId = next;
+  await refresh({ keepPage: true });
+  if (list.openId) openMessage(list.openId, { quiet: true });
+}
+
+/** 키보드 단축키 동작: 선택한 메일이 있으면 선택 전체(확인 창), 없으면 포커스한 한 통. */
+async function keyAction(kind) {
+  if (selectedCount() > 0) {
+    const picked = list.allResults ? list.items : selectedMessages();
+    const action =
+      kind === "read" ? (picked.some((m) => m.unread) ? "mark_read" : "mark_unread") : kind === "star" ? (picked.some((m) => !m.flagged) ? "flag" : "unflag") : kind;
+    return batch(null, action);
+  }
+  const m = list.items[list.focus];
+  if (!m) return;
+  const action = kind === "read" ? (m.unread ? "mark_read" : "mark_unread") : kind === "star" ? (m.flagged ? "unflag" : "flag") : kind;
+  if (action === "archive" && folderOf(m.account, m.folder)?.role === "trash") return toast("휴지통 메일은 보관할 수 없습니다. 복원하려면 선택한 뒤 복원을 누르세요.");
+  await guard(null, () => single(m, action));
+}
+
+function closeDetail() {
+  list.openId = undefined;
+  document.getElementById("detail").hidden = true;
+  for (const r of document.querySelectorAll("#results li.opened")) r.classList.remove("opened");
+}
+
+async function openMessage(id, { quiet = false } = {}) {
+  list.openId = id;
+  for (const r of document.querySelectorAll("#results li.msg")) r.classList.toggle("opened", r.dataset.id === id);
   const box = document.getElementById("detail");
   box.hidden = false;
-  put(box, el("p", { class: "muted" }, "불러오는 중…"));
-  if (matchMedia("(max-width: 1100px)").matches) box.scrollIntoView({ block: "start" }); // 좁은 화면에서는 목록 아래에 있음
+  if (!quiet) put(box, el("p", { class: "muted" }, "불러오는 중…"));
+  if (!quiet && matchMedia("(max-width: 1100px)").matches) box.scrollIntoView({ block: "start" }); // 좁은 화면에서는 목록 아래에 있음
   try {
     const m = await api(`/api/message?id=${encodeURIComponent(id)}`);
+    if (list.openId !== id) return;
     const all = await foldersOf(m.account);
     const inTrash = all.find((f) => f.path === m.folder)?.role === "trash";
     const folders = all.filter((f) => f.path !== m.folder && f.role !== "trash");
-    const dest = el("select", { "aria-label": "옮길 폴더" }, folders.map((f) => el("option", { value: f.path }, f.path)));
-    const act = (action, extra = {}) => async (e) => {
-      if (action === "trash" && !(await confirmDialog([`"${m.subject || "(제목 없음)"}" 메일을 휴지통으로 옮길까요?`, "영구 삭제는 하지 않습니다. 작업 기록에서 되돌릴 수 있습니다."], "휴지통으로"))) return;
-      await guard(e.currentTarget, async () => {
-        const r = await api("/api/update", { ids: [id], action, ...extra });
-        if (r.ok === 0) throw new Error(r.failed[0]?.error ?? "처리하지 못했습니다.");
-        toast(`${ACTIONS[action]} 완료${r.notes?.length ? ` · ${r.notes.join(" ")}` : ""}`);
-        const next = r.moved?.[0]?.newId ?? (r.moved ? undefined : id);
-        await refresh();
-        const row2 = next && document.querySelector(`#results li[data-id="${CSS.escape(next)}"]`);
-        if (row2) openMessage(next, row2);
-        else box.hidden = true;
-      });
-    };
+    const dest = el("select", { "aria-label": "옮길 폴더" }, folders.map((f) => el("option", { value: f.path }, folderLabel(m.account, f.path))));
+    const act = (action, extra = {}) => (e) => guard(e.currentTarget, () => single(m, action, extra));
     put(
       box,
-      el("button", { class: "plain-link close", onclick: () => (box.hidden = true), "aria-label": "본문 닫기" }, "닫기 ✕"),
-      el("h2", {}, m.subject || "(제목 없음)"),
+      el("div", { class: "detail-head" }, el("h2", {}, m.subject || "(제목 없음)"), el("button", { class: "plain-link close", onclick: () => closeDetail(), "aria-label": "본문 닫기", title: "닫기 (Esc)" }, "✕")),
       el("div", { class: "muted" }, m.to?.length ? `${fromText(m.from)} → ${m.to.map(fromText).join(", ")}` : fromText(m.from)),
       el("div", { class: "muted" }, `${accountName(m.account)} · ${folderLabel(m.account, m.folder)} · ${fmtDate(m.date)} · ${fmtBytes(m.size)}`),
       el(
@@ -555,11 +908,11 @@ async function openMessage(id, row) {
         inTrash
           ? el("button", { onclick: act("restore") }, "복원 (받은편지함으로)")
           : [
-              m.unread ? el("button", { onclick: act("mark_read") }, "읽음") : el("button", { class: "secondary", onclick: act("mark_unread") }, "안 읽음"),
-              m.flagged ? el("button", { class: "secondary", onclick: act("unflag") }, "별표 해제") : el("button", { class: "secondary", onclick: act("flag") }, "☆ 별표"),
-              el("button", { class: "secondary", onclick: act("archive") }, "보관"),
+              m.unread ? el("button", { title: "읽음 (r)", onclick: act("mark_read") }, "읽음") : el("button", { class: "secondary", title: "안 읽음 (r)", onclick: act("mark_unread") }, "안 읽음"),
+              m.flagged ? el("button", { class: "secondary", title: "별표 해제 (s)", onclick: act("unflag") }, "별표 해제") : el("button", { class: "secondary", title: "별표 (s)", onclick: act("flag") }, "☆ 별표"),
+              el("button", { class: "secondary", title: "보관 (e)", onclick: act("archive") }, "보관"),
               el("span", { class: "group" }, dest, el("button", { class: "secondary", onclick: (e) => act("move", { destination: dest.value })(e) }, "이동")),
-              el("button", { class: "danger", onclick: act("trash") }, "휴지통"),
+              el("button", { class: "danger", title: "휴지통 (#)", onclick: act("trash") }, "휴지통"),
             ],
       ),
       m.attachments?.length ? el("div", { class: "muted" }, `첨부: ${m.attachments.map((a) => `${a.filename} (${fmtBytes(a.size)})`).join(", ")}`) : null,
@@ -567,7 +920,97 @@ async function openMessage(id, row) {
       m.truncated ? el("div", { class: "muted" }, "본문이 길어 앞부분만 보여 줍니다.") : null,
     );
   } catch (e) {
-    put(box, el("p", { class: "warn" }, e.message));
+    put(box, el("p", { class: "warn" }, `본문을 불러오지 못했습니다. ${e.message} 목록에서 다시 눌러 보세요.`));
+  }
+}
+
+// ───────────── 키보드 ─────────────
+
+function openHelp() {
+  const dl = document.getElementById("help-keys");
+  put(dl, KEYS.flatMap(([k, v]) => [el("dt", {}, ...k.split(" / ").flatMap((x, i) => [i ? " / " : null, el("kbd", {}, x)])), el("dd", {}, v)]));
+  document.getElementById("help").showModal();
+}
+
+function onKey(e) {
+  if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (document.querySelector("dialog[open]")) return;
+  if (isTyping(e.target)) {
+    if (e.key === "Escape") e.target.blur();
+    return;
+  }
+  if (e.key === "?") return (e.preventDefault(), openHelp());
+  if (currentTab() !== "mail") return;
+  const k = e.key;
+  // 버튼·링크 위의 Enter/Space는 그 버튼 몫
+  if ((k === "Enter" || k === " ") && e.target instanceof Element && e.target.closest("button, a, summary, label")) return;
+  const handled = () => e.preventDefault();
+  switch (k) {
+    case "ArrowDown":
+    case "j":
+    case "ArrowUp":
+    case "k": {
+      handled();
+      const d = k === "ArrowDown" || k === "j" ? 1 : -1;
+      const from = list.focus < 0 ? 0 : list.focus;
+      const to = Math.max(0, Math.min(list.items.length - 1, from + (list.focus < 0 ? 0 : d)));
+      if (e.shiftKey) {
+        if (list.anchor < 0) list.anchor = from;
+        setPicked(from, true);
+        setPicked(to, true);
+      } else list.anchor = to;
+      return setFocus(to);
+    }
+    case "J":
+    case "K":
+      return onKey(new KeyboardEvent("keydown", { key: k === "J" ? "ArrowDown" : "ArrowUp", shiftKey: true }));
+    case "Enter":
+    case "o":
+      if (list.items[list.focus]) {
+        handled();
+        openMessage(list.items[list.focus].id);
+      }
+      return;
+    case "x":
+    case " ":
+      if (list.items[list.focus]) {
+        handled();
+        const id = list.items[list.focus].id;
+        setPicked(list.focus, !(list.allResults || list.selected.has(id)));
+        list.anchor = list.focus;
+      }
+      return;
+    case "r":
+      return handled(), keyAction("read");
+    case "s":
+      return handled(), keyAction("star");
+    case "e":
+      return handled(), keyAction("archive");
+    case "#":
+    case "Delete":
+      return handled(), keyAction("trash");
+    case "]":
+    case "PageDown":
+      handled();
+      if (list.page < pageCount()) gotoPage(list.page + 1, { scroll: true }).then(() => setFocus(0));
+      return;
+    case "[":
+    case "PageUp":
+      handled();
+      if (list.page > 1) gotoPage(list.page - 1, { scroll: true }).then(() => setFocus(0));
+      return;
+    case "/":
+      handled();
+      form.from.focus();
+      form.from.select();
+      return;
+    case "Escape":
+      handled();
+      if (!document.getElementById("detail").hidden) {
+        closeDetail();
+        setFocus(list.focus);
+      } else if (selectedCount()) clearSelection();
+      return;
   }
 }
 
@@ -596,62 +1039,51 @@ function statsForm() {
 }
 
 async function runStats(filter, groupBy) {
+  document.getElementById("stats-summary").textContent = "세는 중…";
   const r = await api("/api/stats", { filter, groupBy, top: 30 });
   const table = document.getElementById("stats-table");
   table.hidden = false;
   table.tBodies[0].replaceChildren(
     ...r.groups.map((g) =>
-      el("tr", {}, el("td", { title: g.key }, g.label ? `${g.label} <${g.key}>` : g.key), el("td", { class: "num" }, g.messages), el("td", { class: "num" }, g.unread ?? ""), el("td", { class: "num" }, fmtBytes(g.bytes)), el("td", {}, g.latest ? fmtDate(g.latest) : "")),
+      el("tr", {}, el("td", { title: g.key }, g.label ? `${g.label} <${g.key}>` : g.key), el("td", { class: "num" }, fmtNum(g.messages)), el("td", { class: "num" }, g.unread === undefined ? "" : fmtNum(g.unread)), el("td", { class: "num" }, fmtBytes(g.bytes)), el("td", {}, g.latest ? fmtShortDate(g.latest) : "")),
     ),
   );
   const notes = [...(r.notes ?? []), ...(r.partial ?? []).map((p) => `${p.account}: ${p.error}`)];
-  document.getElementById("stats-summary").textContent = `총 ${r.total.messages}통 · ${fmtBytes(r.total.bytes)} · ${r.tookMs}ms${notes.length ? ` · ${notes.join(" / ")}` : ""}`;
+  document.getElementById("stats-summary").textContent = `총 ${fmtNum(r.total.messages)}통 · ${fmtBytes(r.total.bytes)}${notes.length ? ` · ${notes.join(" / ")}` : ""}`;
 }
 
 // ───────────── 작업 기록 ─────────────
 
-function renderJob(view, j, withUndo) {
+function renderJob(view, j) {
   const p = j.progress;
   const undo =
-    withUndo && j.kind === "apply" && j.status !== "running" && !j.undoneBy
+    j.kind === "apply" && j.status !== "running" && !j.undoneBy && p.done > 0
       ? el(
           "button",
           {
             class: "secondary",
             onclick: async (e) => {
-              if (!(await confirmDialog([`이 작업(${ACTIONS[j.action] ?? j.action} ${p.done}통)을 되돌릴까요?`, "휴지통으로 옮긴 메일은 받은편지함으로 돌아갑니다."], "되돌리기", false))) return;
-              await guard(e.currentTarget, async () => {
-                const u = await api("/api/undo", { jobId: j.jobId });
-                j.undoneBy = u.jobId;
-                renderJob(view, j, true);
-                const sub = el("div", { class: "panel" });
-                view.append(sub);
-                let cur = u;
-                for (;;) {
-                  renderJob(sub, cur, false);
-                  if (cur.status !== "running") break;
-                  await new Promise((r) => setTimeout(r, 1500));
-                  cur = await api(`/api/job?id=${encodeURIComponent(cur.jobId)}`);
-                }
-                toast(`되돌리기 ${STATUS[cur.status]}: ${cur.progress.done}통`);
-                state.stale = true; // 메일 화면으로 돌아가면 다시 읽음
-              });
+              if (!(await confirmDialog([`${ACTIONS[j.action] ?? j.action} ${fmtNum(p.done)}통을 되돌릴까요?`, "휴지통으로 옮긴 메일은 받은편지함으로 돌아갑니다."], "되돌리기", false))) return;
+              e.currentTarget.disabled = true;
+              await undoJob(j.jobId, ACTIONS[j.action] ?? "작업");
             },
           },
           "되돌리기",
         )
       : null;
+  const title = j.kind === "undo" ? "되돌리기" : (ACTIONS[j.action] ?? j.action);
   put(
     view,
-    el("div", {}, el("strong", {}, j.kind === "undo" ? `되돌리기 (${j.undoOf})` : `${ACTIONS[j.action] ?? j.action}`), " ", el("span", { class: `status-${j.status}` }, STATUS[j.status] ?? j.status), el("span", { class: "muted" }, ` · ${fmtDate(j.startedAt)} · ${j.jobId}`)),
-    el("progress", { max: String(Math.max(1, p.total)), value: String(p.done + p.skipped + p.failed) }),
-    el("div", { class: "muted" }, `처리 ${p.done} · 건너뜀 ${p.skipped} · 실패 ${p.failed} / 전체 ${p.total}${j.undoneBy ? ` · 되돌림 (${j.undoneBy})` : ""}`),
+    el("div", { class: "job-head" }, el("strong", {}, title), " ", el("span", { class: `status-${j.status}` }, STATUS[j.status] ?? j.status), el("span", { class: "muted" }, ` · ${fmtDate(j.startedAt)}`)),
+    j.status === "running" ? el("progress", { max: String(Math.max(1, p.total)), value: String(p.done + p.skipped + p.failed) }) : null,
+    el("div", { class: "muted" }, `${fmtNum(p.done)}통 처리${p.skipped ? ` · 건너뜀 ${fmtNum(p.skipped)}` : ""}${p.failed ? ` · 실패 ${fmtNum(p.failed)}` : ""} / ${fmtNum(p.total)}통${j.undoneBy ? " · 되돌림" : ""}`),
     ...(j.notes ?? []).map((n) => el("div", { class: "muted" }, n)),
-    ...(j.errors ?? []).map((e) => el("div", { class: "warn" }, `${e.account} ${e.folder}: ${e.message} (${e.count}통)`)),
+    ...(j.errors ?? []).map((e) => el("div", { class: "warn" }, `${accountName(e.account)} ${folderLabel(e.account, e.folder)}: ${e.message} (${fmtNum(e.count)}통)`)),
     j.unrecoverable?.length
-      ? el("div", { class: "warn" }, `Mailfold로 꺼낼 수 없게 된 메일 ${j.unrecoverable.length}통 (메일 웹에서 복원): `, j.unrecoverable.slice(0, 10).map((m) => `${m.account} "${m.subject}"`).join(", "))
+      ? el("div", { class: "warn" }, `Mailfold로 꺼낼 수 없게 된 메일 ${j.unrecoverable.length}통 — 네이버 메일 웹의 휴지통에서 복원해 주세요: `, j.unrecoverable.slice(0, 10).map((m) => `"${m.subject}"`).join(", "))
       : null,
     undo ? el("div", { class: "actions" }, undo) : null,
+    el("details", { class: "job-more" }, el("summary", {}, "자세히"), el("div", { class: "muted" }, `작업 번호 ${j.jobId}${j.undoOf ? ` · 되돌린 작업 ${j.undoOf}` : ""}${j.undoneBy ? ` · 되돌린 작업 번호 ${j.undoneBy}` : ""}`)),
   );
 }
 
@@ -663,13 +1095,13 @@ async function loadJobs() {
       ...(r.jobs.length
         ? r.jobs.map((j) => {
             const li = el("li", { class: "plain" });
-            renderJob(li, j, true);
+            renderJob(li, j);
             return li;
           })
-        : [el("li", { class: "plain muted" }, "아직 실행한 작업이 없습니다.")]),
+        : [el("li", { class: "plain muted" }, "아직 한 작업이 없습니다. 메일 화면에서 메일을 골라 읽음·보관·휴지통 등을 하면 여기에 남습니다.")]),
     );
   } catch (e) {
-    toast(e.message);
+    toast(e.message, { ms: 10000 });
   }
 }
 
@@ -681,17 +1113,26 @@ async function main() {
     const tools = document.getElementById("tools");
     if (tools.open && !tools.contains(e.target)) tools.open = false;
   });
+  document.addEventListener("keydown", onKey);
+  const t = document.getElementById("toast");
+  t.addEventListener("mouseenter", () => clearTimeout(toastState.timer));
+  t.addEventListener("mouseleave", () => {
+    if (toastState.ms) toastState.timer = setTimeout(hideToast, 4000);
+  });
+  t.addEventListener("focusin", () => clearTimeout(toastState.timer));
+  const savedSize = Number(recall(PAGE_KEY));
+  if (PAGE_SIZES.includes(savedSize)) list.pageSize = savedSize;
   try {
     state.accounts = (await api("/api/accounts")).accounts;
   } catch (e) {
-    toast(e.message);
+    toast(e.message, { sticky: true });
     return;
   }
   buildSearchForm();
   statsForm();
-  document.getElementById("more").addEventListener("click", (e) => guard(e.currentTarget, () => runSearch(true)));
   showTab(location.hash.slice(1) || "mail");
   initSideCollapsed();
+  renderSkeleton();
   // 목록과 폴더 수(STATUS)를 함께 읽습니다. 폴더 수는 폴더가 많으면 조금 걸립니다.
   await Promise.all([go({ account: "", folder: "INBOX" }).catch((e) => toast(e.message)), loadSidebar()]);
 }
