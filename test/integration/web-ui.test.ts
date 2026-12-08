@@ -19,8 +19,13 @@ async function start(opts: { ui?: boolean } = {}) {
   const naver = new MemoryProvider(account("naver1", "imap", "개인 네이버"), {
     INBOX: { role: "inbox", messages: makeMessages(6, (i) => ({ unread: true, from: i < 4 ? "ad@aliexpress.com" : "friend@x.com" })) },
     업무: { messages: [] },
+    "Deleted Messages": { role: "trash", messages: makeMessages(2, (i) => ({ uid: 900 + i, subject: `지운 메일 ${i}` })) },
   });
-  const service = new MailService([naver]);
+  const gmail = new MemoryProvider(account("gmail2", "gmail"), {
+    INBOX: { role: "inbox", messages: makeMessages(3, (i) => ({ uid: 10 + i, date: `2026-11-2${i}T00:00:00.000Z`, gmailMessageId: `g${i}` })) },
+    "[Gmail]/전체보관함": { role: "all", messages: makeMessages(3, (i) => ({ uid: 20 + i, date: `2026-11-2${i}T00:00:00.000Z`, gmailMessageId: `g${i}` })) },
+  });
+  const service = new MailService([naver, gmail]);
   server = createHttpServer(service, { bulk: new BulkService(service), ...opts });
   await new Promise<void>((r) => server!.listen(0, "127.0.0.1", () => r()));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -47,7 +52,7 @@ describe("웹 UI (로컬 모드)", () => {
     const { base, post, json } = await start();
     expect((await json(fetch(`${base}/api/accounts`))).accounts[0]).toMatchObject({ id: "naver1", alias: "개인 네이버" });
     const folders = await json(fetch(`${base}/api/folders?account=naver1`));
-    expect(folders.accounts[0].folders.map((f: { path: string }) => f.path)).toEqual(["INBOX", "업무"]);
+    expect(folders.accounts[0].folders.map((f: { path: string }) => f.path)).toEqual(["INBOX", "업무", "Deleted Messages"]);
     const s = await json(post("/api/search", { filter: { from: ["aliexpress"] } }));
     expect(s.total).toBe(4);
     const m = await json(fetch(`${base}/api/message?id=${encodeURIComponent(s.items[0].id)}`));
@@ -73,22 +78,32 @@ describe("웹 UI (로컬 모드)", () => {
     const tooMany = await post("/api/update", { ids: Array.from({ length: 51 }, (_, i) => `x${i}`), action: "mark_read" });
     expect(tooMany.status).toBe(400);
     expect((await tooMany.json()).error.code).toBe("VALIDATION");
-    const empty = await post("/api/plan", { action: "mark_read", filter: {} });
+    const empty = await post("/api/plan-ids", { ids: [], action: "mark_read" });
     expect(empty.status).toBe(400);
+    expect((await post("/api/plan", { action: "mark_read", filter: { from: ["x"] } })).status).toBe(404); // 조건 기반 대량 정리 API는 웹 UI에서 뺐음 (MCP에는 그대로)
     expect((await post("/api/folders/create", { account: "naver1", path: "새폴더" })).status).toBe(200);
     expect((await json(fetch(`${base}/api/job?id=job_none`))).error.code).toBe("NOT_FOUND");
   });
 
-  it("대량 정리: 미리 보기 → 적용 → 작업 기록 → 되돌리기", async () => {
+  it("첫 화면: 모든 계정의 받은편지함을 최신순 한 목록으로", async () => {
+    const { post, json } = await start();
+    const r = await json(post("/api/search", { filter: { folders: ["INBOX"] }, limit: 50 }));
+    expect(new Set(r.items.map((m: { account: string }) => m.account))).toEqual(new Set(["naver1", "gmail2"]));
+    const dates = r.items.map((m: { date: string }) => m.date);
+    expect(dates).toEqual([...dates].sort().reverse());
+  });
+
+  it("선택한 메일 일괄 처리: 계획 → 적용 → 작업 기록 → 되돌리기", async () => {
     const { base, naver, post, json } = await start();
     const state = () => {
       const f = (naver as unknown as { folders: Record<string, { messages: Array<{ subject: string; unread?: boolean }> }> }).folders;
       return Object.fromEntries(Object.entries(f).map(([k, v]) => [k, v.messages.map((m) => `${m.subject}|${m.unread}`).sort()]));
     };
     const before = state();
-    const plan = await json(post("/api/plan", { action: "move", destination: "업무", filter: { accounts: ["naver1"], from: ["aliexpress"] } }));
-    expect(plan.totals.messages).toBe(4);
-    expect(plan.samples).toHaveLength(4);
+    const ids = (await json(post("/api/search", { filter: { accounts: ["naver1"], from: ["aliexpress"] } }))).items.map((m: { id: string }) => m.id);
+    const plan = await json(post("/api/plan-ids", { ids, action: "move", destination: "업무" }));
+    expect(plan).toMatchObject({ action: "move", destination: "업무", totals: { messages: 4, byAccount: { naver1: 4 } } });
+    expect(state()).toEqual(before); // 계획만으로는 메일이 그대로
     const job = await json(post("/api/apply", { planId: plan.planId, fingerprint: plan.fingerprint }));
     expect(job).toMatchObject({ status: "done", progress: { done: 4 } });
     const jobs = await json(fetch(`${base}/api/jobs`));
@@ -97,6 +112,32 @@ describe("웹 UI (로컬 모드)", () => {
     expect(undo).toMatchObject({ kind: "undo", status: "done" });
     expect(state()).toEqual(before); // 원래 폴더로 (UID는 새로 받음)
     expect((await json(fetch(`${base}/api/jobs`))).jobs[1].undoneBy).toBe(undo.jobId);
+  });
+
+  it("선택 일괄 복원: 휴지통 메일만, 받은편지함으로", async () => {
+    const { naver, post, json } = await start();
+    const trash = (await json(post("/api/search", { filter: { accounts: ["naver1"], folders: ["Deleted Messages"] } }))).items.map((m: { id: string }) => m.id);
+    expect(trash).toHaveLength(2);
+    const inbox = (await json(post("/api/search", { filter: { accounts: ["naver1"], folders: ["INBOX"] }, limit: 1 }))).items.map((m: { id: string }) => m.id);
+    expect((await post("/api/plan-ids", { ids: inbox, action: "restore" })).status).toBe(400);
+    const plan = await json(post("/api/plan-ids", { ids: trash, action: "restore" }));
+    const job = await json(post("/api/apply", { planId: plan.planId, fingerprint: plan.fingerprint }));
+    expect(job).toMatchObject({ status: "done", progress: { done: 2 } });
+    const f = (naver as unknown as { folders: Record<string, { messages: Array<{ subject: string }> }> }).folders;
+    expect(f["Deleted Messages"]!.messages).toHaveLength(0);
+    expect(f.INBOX!.messages.map((m) => m.subject)).toContain("지운 메일 0");
+  });
+
+  it("화면 구성: 대량 정리 탭 없음, 메일·작업 기록 탭, 통계는 도구 메뉴 안", async () => {
+    const { base } = await start();
+    const html = await (await fetch(`${base}/ui`)).text();
+    expect(html).not.toContain("대량 정리");
+    expect(html).toContain('data-tab="mail"');
+    expect(html).toContain('data-tab="jobs"');
+    expect(html).toMatch(/<details id="tools"[\s\S]*data-tab="stats"[\s\S]*<\/details>/);
+    const js = await (await fetch(`${base}/ui/app.js`)).text();
+    expect(js).toContain("/api/plan-ids");
+    expect(js).not.toContain('"/api/plan"');
   });
 
   it("ui: false면 /ui와 /api가 없다", async () => {

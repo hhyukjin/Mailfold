@@ -7,7 +7,7 @@
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
-import type { BulkService, Job, Plan } from "../../core/bulk.js";
+import { MAX_PLAN_MESSAGES, type BulkService, type Job, type Plan } from "../../core/bulk.js";
 import { asMailfoldError, validationError } from "../../core/errors.js";
 import { MAX_UPDATE_IDS, type MailService } from "../../core/mail-service.js";
 
@@ -20,7 +20,7 @@ const schemas = {
   stats: z.object({ filter: z.unknown().optional(), groupBy: z.enum(["sender", "domain", "month", "folder", "account"]), top: z.number().int().min(1).max(50).optional() }),
   update: z.object({ ids: z.array(z.string().min(1)).min(1).max(MAX_UPDATE_IDS), action: z.enum([...ACTIONS, "restore"]), destination: z.string().min(1).max(200).optional() }),
   createFolder: z.object({ account: z.string().min(1), path: z.string().min(1).max(200) }),
-  plan: z.object({ action: z.enum(ACTIONS), filter: z.unknown(), destination: z.string().min(1).max(200).optional(), includeProtected: z.boolean().optional() }),
+  planIds: z.object({ ids: z.array(z.string().min(1)).min(1).max(MAX_PLAN_MESSAGES), action: z.enum([...ACTIONS, "restore"]), destination: z.string().min(1).max(200).optional() }),
   apply: z.object({ planId: z.string().min(1), fingerprint: z.string().min(1) }),
   undo: z.object({ jobId: z.string().min(1) }),
 };
@@ -64,9 +64,10 @@ export function createApi(service: MailService, bulk: BulkService) {
       const x = parse(schemas.createFolder, b);
       return service.createFolder(x.account, x.path);
     },
-    "/api/plan": async (b) => {
-      const x = parse(schemas.plan, b);
-      return presentPlan(await bulk.plan({ action: x.action, filter: x.filter, ...(x.destination ? { destination: x.destination } : {}), ...(x.includeProtected !== undefined ? { includeProtected: x.includeProtected } : {}) }));
+    // 선택한 메일 일괄 처리: 계획만 만들고(메일은 그대로), 사용자가 확인하면 /api/apply로 실행합니다.
+    "/api/plan-ids": async (b) => {
+      const x = parse(schemas.planIds, b);
+      return presentPlan(await bulk.planIds({ ids: x.ids, action: x.action, ...(x.destination ? { destination: x.destination } : {}) }));
     },
     "/api/apply": async (b) => {
       const x = parse(schemas.apply, b);
@@ -133,6 +134,7 @@ export function presentJob(j: Job) {
     ...(j.finishedAt ? { finishedAt: j.finishedAt } : {}),
     errors: j.errors.slice(0, 20).map((e) => ({ account: e.account, folder: e.folder, message: e.message, count: e.uids.length })),
     notes: j.notes,
+    ...(j.unrecoverable?.length ? { unrecoverable: j.unrecoverable } : {}),
     ...(j.undoneBy ? { undoneBy: j.undoneBy } : {}),
   };
 }
