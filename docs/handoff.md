@@ -155,14 +155,14 @@
       - 전/후(켠 직후): 첫 화면 189→5.5초(켜 둔 뒤 1.4초), 사이드바 93→2.7초(0.4초), 2쪽 11.7→0.7초, 검색 12.4→0.4초. 남은 시간은 Gmail IMAP 왕복.
       - 스크린샷 docs/ui-review/cache-status (commit 안 함). 가짜 서버 warm은 scratchpad fake-server의 WARM_MS·WARM_FAIL·AGO_MIN으로 흉내.
 
-- [x] S. 메일 보기 한 덩어리 스크롤 + 선택 막대 둘레 채우기 (2026-12-08, 소유자 요청).
-      - 전: 본문 창이 sticky + max-height + overflow:auto로 따로 스크롤, 원본 모양 iframe은 창 높이를 채우고 iframe 안에서 또 스크롤.
-      - 후: 본문 창은 sticky·높이 제한 없음 → 제목·보낸 사람·버튼·본문이 페이지와 함께 스크롤. 넓은 화면에서는 열 때 placeDetail이 위 여백(margin-top)으로
-        본문 창 맨 위를 선택 막대 바로 아래에 놓음(목록 아래쪽 메일도 제목부터, 목록보다 길면 페이지가 길어짐). 좁은 화면은 목록 아래 + scrollIntoView(iframe 로드 뒤 한 번 더).
-      - iframe 높이: fitFrame이 내용 높이(높이 0으로 잠깐 재기, 그동안 감싼 칸 min-height로 페이지 고정)로 맞춤, 창 너비가 바뀌면 다시 잼. 30,000px 넘으면 거기서 멈추고 안내 문구.
-        이를 위해 sandbox·CSP sandbox에 allow-same-origin 추가 (allow-scripts 없음 + CSP default-src 'none' → 메일 쪽 스크립트는 여전히 못 돎. scripts와 same-origin을 함께 두면 안 됨: 테스트로 막음).
-      - 선택 막대: 배경은 원래 불투명(panel/tint). 둘레 틈(상단 메뉴와 8px, 옆·아래 8px, 둥근 모서리)을 box-shadow로 페이지 배경색으로 덮음.
-      - 스크린샷 docs/ui-review/fix-d/before·after (commit 안 함).
+- [x] S. 메일 보기 좌우 따로 스크롤 + 선택 막대 둘레 채우기 (2026-12-08, 소유자 요청 두 번: 첫 구현 "본문 창이 페이지와 함께 흐름"은 뜻과 달라 되돌림).
+      - 소유자 뜻: 왼쪽 목록은 왼쪽대로(=화면 전체 스크롤, 끝은 쪽 넘김·통수 선택 줄), 오른쪽 메일 칸(제목·버튼·본문)은 오른쪽대로 스크롤. 본문만 따로 스크롤하는 이중 스크롤은 없게.
+      - 구현: .detail sticky(top --stick-top) + overflow:auto, 높이는 fitDetail(창 맨 위 또는 지금 위치 ~ 화면 아래, 그리고 목록 칸 끝을 넘지 않음).
+        원본 모양 iframe은 fitFrame이 내용 높이로 늘림(칸 안 스크롤 하나). 30,000px 넘으면 거기서 멈추고 안내 문구(그때만 iframe 안 스크롤).
+        iframe 높이를 읽으려고 sandbox·CSP sandbox에 allow-same-origin 추가 (allow-scripts 없음 + default-src 'none' → 메일 스크립트는 못 돎, 테스트로 고정).
+      - 확인할 점(기본값): 목록이 화면보다 짧을 때 메일 칸은 목록 칸 끝까지만(DETAIL_GROWS_PAGE=false) → 화면 길이는 언제나 목록 끝. true면 화면 아래까지 쓰고 화면이 늘어남.
+      - 선택 막대: 배경은 원래 불투명. 둘레 틈(상단 메뉴와 8px, 옆·아래, 둥근 모서리)을 box-shadow 페이지 배경색으로 덮음.
+      - 스크린샷 docs/ui-review/fix-d(한 덩어리 시도), fix-e(최종) (commit 안 함).
 
 ## 다음에 할 일 후보
 - 원격 쓰기 구현 (architecture §12.1 순서): scope별 tool 등록 → consent scope 선택 → apply_plan OTP → 원격 웹 UI 세션 → 5단계 발송.
