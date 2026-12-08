@@ -206,7 +206,7 @@ describe("웹 UI (로컬 모드)", () => {
     expect(css).toContain("scroll-padding-top: var(--stick-top");
     expect(js).toContain("function placeDetail()");
     expect(js).toContain("function fitFrame(frame)");
-    expect(js).toContain("onload: (e) => fitFrame(e.currentTarget)");
+    expect(js).toMatch(/onload: \(e\) => \{\s*fitFrame\(e.currentTarget\)/);
     expect(js).not.toContain("fitDetail");
     // 3-2. 선택 막대 둘레를 페이지 배경으로 덮어 목록이 비치지 않게 (막대 자체도 불투명 배경)
     const barRule = css.match(/\.bulkbar \{[^}]*\}/)![0];
