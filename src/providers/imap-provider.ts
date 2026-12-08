@@ -105,32 +105,97 @@ export class ImapProvider implements MailProvider {
       const batch = opts.batchSize ?? this.batchSize;
       if (!this.cache) return (await this.fetchHeaders(c, uids, batch)).map((r) => this.toSummary(folder, current, r));
 
-      await this.syncFolder(c, folder, current, batch);
-      const rows = this.cache.get(this.config.id, folder, uids);
-      this.counters.cacheHits += rows.length;
-      // 동기화 뒤에 도착한 메일 등 cache에 없는 것은 바로 받아 넣습니다.
-      const have = new Set(rows.map((r) => r.uid));
-      const missing = uids.filter((u) => !have.has(u));
-      if (missing.length > 0) {
-        const fetched = await this.fetchHeaders(c, missing, batch);
-        this.cache.upsert(this.config.id, folder, fetched);
-        this.counters.headerFetched += fetched.length;
-        rows.push(...fetched);
+      // 많이 읽을 때(통계 등)는 폴더 전체를 한 번에 맞추는 편이 쌉니다 (30초 안에 맞췄으면 건너뜀).
+      if (uids.length > SMALL_FETCH) {
+        await this.syncFolder(c, folder, current, batch);
+        return this.fromCache(c, folder, current, uids, batch, false);
       }
-      return rows.map((r) => this.toSummary(folder, current, r));
+      // 화면 한 쪽(최대 100통): 폴더 전체를 맞추지 않고 그 메일들만. header는 cache에서, 읽음·별표(·label)는 서버에서 새로.
+      const state = this.cache.folderState(this.config.id, folder);
+      if (!state || state.uidValidity !== current) this.cache.resetFolder(this.config.id, folder, current);
+      return this.fromCache(c, folder, current, uids, batch, true);
     });
   }
 
-  /** cache를 미리 채웁니다 (server 시작 시 background로 부름). cache가 없으면 아무것도 하지 않습니다. */
+  /**
+   * cache의 header를 쓰고, 없는 메일은 받아 넣습니다. refreshFlags면 그 메일들의 읽음·별표(·Gmail label)를 서버에서 다시 받고,
+   * 서버에 더 없는 메일(그 사이 지워짐·옮겨짐)은 cache에서도 지웁니다.
+   */
+  private async fromCache(c: ImapFlow, folder: string, current: string, uids: number[], batch: number, refreshFlags: boolean): Promise<MessageSummary[]> {
+    const cache = this.cache!;
+    const id = this.config.id;
+    const cachedUids = cache.get(id, folder, uids).map((r) => r.uid);
+    if (refreshFlags && cachedUids.length) {
+      const gmail = this.config.strategy === "gmail";
+      const seen = new Set<number>();
+      for (const part of chunk(cachedUids, 500)) {
+        const updates: Array<{ uid: number; flags: string[]; labels?: string[] }> = [];
+        for await (const m of c.fetch(toSequenceSet(part), { uid: true, flags: true, ...(gmail ? { labels: true } : {}) }, { uid: true })) {
+          seen.add(m.uid);
+          updates.push({ uid: m.uid, flags: [...(m.flags ?? [])], ...(m.labels ? { labels: [...m.labels] } : {}) });
+        }
+        cache.updateFlags(id, folder, updates);
+        this.counters.flagsRefreshed += updates.length;
+      }
+      const gone = cachedUids.filter((u) => !seen.has(u));
+      if (gone.length) {
+        cache.remove(id, folder, gone);
+        this.counters.removed += gone.length;
+      }
+    }
+    const rows = cache.get(id, folder, uids);
+    this.counters.cacheHits += rows.length;
+    const have = new Set(rows.map((r) => r.uid));
+    const missing = uids.filter((u) => !have.has(u) && !(refreshFlags && cachedUids.includes(u)));
+    if (missing.length > 0) {
+      const fetched = await this.fetchHeaders(c, missing, batch);
+      cache.upsert(id, folder, fetched);
+      this.counters.headerFetched += fetched.length;
+      rows.push(...fetched);
+    }
+    return rows.map((r) => this.toSummary(folder, current, r));
+  }
+
+  /**
+   * cache를 미리 채웁니다 (server 시작 시 background로 부름). cache가 없으면 아무것도 하지 않습니다.
+   * 화면 요청을 오래 막지 않게: 지워진 메일 정리와 새 메일 header만 받고(읽음·별표는 화면이 볼 때 새로 받음),
+   * header는 조각마다 연결을 따로 잡아 그 사이에 화면 요청이 끼어들 수 있게 합니다.
+   */
   async warm(folder: string): Promise<WarmResult> {
-    const before = { ...this.counters };
-    if (!this.cache) return { added: 0, updated: 0, removed: 0 };
-    await this.withFolder(folder, (c, current) => this.syncFolder(c, folder, current, this.batchSize));
-    return {
-      added: this.counters.headerFetched - before.headerFetched,
-      updated: this.counters.flagsRefreshed - before.flagsRefreshed,
-      removed: this.counters.removed - before.removed,
-    };
+    const cache = this.cache;
+    if (!cache) return { added: 0, updated: 0, removed: 0 };
+    const id = this.config.id;
+    const plan = await this.withFolder(folder, async (c, current) => {
+      const state = cache.folderState(id, folder);
+      if (!state || state.uidValidity !== current) cache.resetFolder(id, folder, current);
+      const found = await c.search({ all: true }, { uid: true });
+      const all = new Set(Array.isArray(found) ? found : []);
+      const cached = cache.cachedUids(id, folder);
+      const cachedSet = new Set(cached);
+      const removed = cached.filter((u) => !all.has(u));
+      cache.remove(id, folder, removed);
+      this.counters.removed += removed.length;
+      return { uidValidity: current, removed: removed.length, added: [...all].filter((u) => !cachedSet.has(u)).sort((a, b) => b - a) };
+    });
+    let added = 0;
+    for (const part of chunk(plan.added, this.batchSize)) {
+      const stop = await this.withFolder(folder, async (c, current) => {
+        if (current !== plan.uidValidity) return true; // 그 사이 폴더가 바뀜: 다음 요청이 새로 맞춤
+        const rows = await this.fetchHeaders(c, part, this.batchSize);
+        cache.upsert(id, folder, rows);
+        this.counters.headerFetched += rows.length;
+        added += rows.length;
+        return false;
+      });
+      if (stop) break;
+    }
+    cache.markSynced(id, folder, this.now());
+    return { added, updated: 0, removed: plan.removed };
+  }
+
+  /** 계정 cache가 마지막으로 맞춰진 때 (화면의 "마지막 동기화") */
+  cacheSyncedAt(): number | undefined {
+    return this.cache?.lastSynced(this.config.id);
   }
 
   /**
@@ -422,6 +487,9 @@ function headerText(v: unknown): string {
 }
 
 /** 본문에 박힌(cid) 이미지로 보여 줄 최대 크기 (한 장). 더 크면 웹 UI에 보이지 않습니다. */
+/** 이보다 적게 읽으면(화면 한 쪽) 폴더 전체를 맞추지 않고 그 메일들만 새로 받습니다. */
+const SMALL_FETCH = 200;
+
 export const MAX_INLINE_IMAGE_BYTES = 2_000_000;
 const INLINE_TYPES = /^image\/(png|jpe?g|gif|webp|bmp)$/i;
 

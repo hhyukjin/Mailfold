@@ -61,6 +61,11 @@ export class SqliteSummaryCache implements SummaryCache {
     this.db.prepare("UPDATE folders SET synced_at = ? WHERE account = ? AND folder = ?").run(at, account, folder);
   }
 
+  lastSynced(account: string): number | undefined {
+    const r = this.db.prepare("SELECT MAX(synced_at) AS at FROM folders WHERE account = ?").get(account) as { at: number | null } | undefined;
+    return r?.at ?? undefined;
+  }
+
   cachedUids(account: string, folder: string): number[] {
     const rows = this.db.prepare("SELECT uid FROM messages WHERE account = ? AND folder = ? ORDER BY uid").all(account, folder) as Array<{ uid: number }>;
     return rows.map((r) => r.uid);

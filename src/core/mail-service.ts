@@ -87,8 +87,19 @@ interface Target {
   folders: string[];
 }
 
+interface WarmState {
+  state: "syncing" | "ready" | "failed";
+  foldersDone: number;
+  foldersTotal: number;
+  added: number;
+  startedAt: number;
+  finishedAt?: number;
+  error?: string;
+}
+
 export class MailService {
   private readonly providers: Map<string, MailProvider>;
+  private readonly warmStates = new Map<string, WarmState>();
   private readonly maxStatsScan: number;
   private readonly timeZone: string;
 
@@ -256,17 +267,51 @@ export class MailService {
     const providers = this.resolveProviders(accounts).filter((p) => typeof p.warm === "function");
     const { ok, partial } = await settle(providers, async (p) => {
       const t = Date.now();
-      const folders = resolveScope(p.account.strategy, await p.listFolders({ withCounts: false }), "default");
-      const sum = { added: 0, updated: 0, removed: 0 };
-      for (const f of folders) {
-        const r = await p.warm!(f);
-        sum.added += r.added;
-        sum.updated += r.updated;
-        sum.removed += r.removed;
+      const st: WarmState = { state: "syncing", foldersDone: 0, foldersTotal: 0, added: 0, startedAt: t };
+      this.warmStates.set(p.account.id, st);
+      try {
+        // 받은편지함을 먼저: 첫 화면이 가장 먼저 보는 폴더
+        const list = await p.listFolders({ withCounts: false });
+        const folders = resolveScope(p.account.strategy, list, "default");
+        const inbox = list.find((f) => f.role === "inbox")?.path;
+        const order = inbox ? [inbox, ...folders.filter((f) => f !== inbox)] : folders;
+        st.foldersTotal = order.length;
+        const sum = { added: 0, updated: 0, removed: 0 };
+        for (const f of order) {
+          const r = await p.warm!(f);
+          sum.added += r.added;
+          sum.updated += r.updated;
+          sum.removed += r.removed;
+          st.foldersDone++;
+          st.added = sum.added;
+        }
+        Object.assign(st, { state: "ready", finishedAt: Date.now() });
+        return { ...sum, tookMs: Date.now() - t };
+      } catch (e) {
+        Object.assign(st, { state: "failed", finishedAt: Date.now(), error: e instanceof Error ? e.message : String(e) });
+        throw e;
       }
-      return { ...sum, tookMs: Date.now() - t };
     });
     return { accounts: ok.map(([p, r]) => ({ account: p.account.id, ...r })), partial };
+  }
+
+  /** 웹 UI 표시용: 계정별 cache 준비 상태와 마지막 동기화 시각 */
+  cacheStatus(): { accounts: Array<{ account: string; state: "idle" | "syncing" | "ready" | "failed"; foldersDone: number; foldersTotal: number; added: number; lastSyncedAt?: string; error?: string }> } {
+    return {
+      accounts: [...this.providers.values()].map((p) => {
+        const w = this.warmStates.get(p.account.id);
+        const at = p.cacheSyncedAt?.();
+        return {
+          account: p.account.id,
+          state: w?.state ?? "idle",
+          foldersDone: w?.foldersDone ?? 0,
+          foldersTotal: w?.foldersTotal ?? 0,
+          added: w?.added ?? 0,
+          ...(at ? { lastSyncedAt: new Date(at).toISOString() } : {}),
+          ...(w?.error ? { error: w.error } : {}),
+        };
+      }),
+    };
   }
 
   /**

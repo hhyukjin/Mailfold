@@ -56,13 +56,29 @@ describe("header cache", () => {
     expect(provider.counters.flagsRefreshed).toBe(2);
   });
 
-  it("유지 시간 안에서는 server에 flag도 다시 묻지 않는다", async () => {
+  it("화면 한 쪽은 폴더 전체를 맞추지 않고, 그 메일들의 읽음·별표만 새로 받는다 (header는 cache)", async () => {
     const now = { t: 1_000_000 };
     const { provider, service } = await setup(now);
     await service.search({});
     await service.search({});
+    expect(provider.counters.headerFetched).toBe(2);
+    expect(provider.counters.flagsRefreshed).toBe(2); // 두 번째 조회에서 보이는 2통만
+    expect(provider.counters.cacheHits).toBe(2);
+  });
+
+  it("warmCache는 읽음·별표를 다시 받지 않고(화면이 볼 때 새로 받음) 계정별 진행·마지막 동기화를 알려 준다", async () => {
+    const now = { t: 1_000_000 };
+    const { provider, service } = await setup(now);
+    expect(service.cacheStatus().accounts[0]).toMatchObject({ account: "naver1", state: "idle" });
+    await service.warmCache();
+    now.t += 60_000;
+    const again = await service.warmCache();
+    expect(again.accounts[0]).toMatchObject({ added: 0, updated: 0, removed: 0 });
     expect(provider.counters.flagsRefreshed).toBe(0);
-    expect(provider.counters.cacheHits).toBe(4);
+    const st = service.cacheStatus().accounts[0]!;
+    expect(st).toMatchObject({ state: "ready", added: 0 });
+    expect(st.foldersDone).toBe(st.foldersTotal);
+    expect(st.lastSyncedAt).toBe(new Date(now.t).toISOString());
   });
 
   it("새 메일, 읽음 표시 변화, 삭제를 반영한다", async () => {
@@ -88,7 +104,33 @@ describe("header cache", () => {
     expect(subjects).toEqual(["새 메일", "안녕하세요 견적 문의"]);
     expect(r.items.find((m) => m.subject === "안녕하세요 견적 문의")!.unread).toBe(false);
     expect(provider.counters.headerFetched).toBe(3);
+    // 지워진 메일은 검색 결과에 없으므로 목록에 안 나오고, cache 행은 다음 warmCache가 정리
+    expect(cache!.cachedUids("naver1", "INBOX")).toHaveLength(3);
+    await service.warmCache();
     expect(provider.counters.removed).toBe(1);
+    expect(cache!.cachedUids("naver1", "INBOX")).toHaveLength(2);
+  });
+
+  it("목록을 읽는 사이 지워진 메일은 cache에서 빠지고 결과에도 없다", async () => {
+    const now = { t: 1_000_000 };
+    const { account, service, provider } = await setup(now);
+    await service.search({});
+    const ids = (await service.search({})).items;
+    const target = ids.find((m) => m.from.address === "b@example.com")!;
+    await admin(account.imap.port, async (c) => {
+      const lock = await c.getMailboxLock("INBOX");
+      try {
+        await c.messageFlagsAdd({ from: "b@example.com" }, ["\\Deleted"]);
+        await c.messageDelete({ deleted: true } as never); // 테스트용 서버 조작
+      } finally {
+        lock.release();
+      }
+    });
+    // 검색(UID 목록)은 지우기 전, 요약 읽기는 지운 뒤인 경우를 흉내: provider에 직접 옛 UID를 넘김
+    const uid = Number(target.id.split(":").pop());
+    const got = await provider.fetchSummaries("INBOX", (await provider.search("INBOX", {})).uidValidity, [uid]);
+    expect(got).toEqual([]);
+    expect(cache!.cachedUids("naver1", "INBOX")).not.toContain(uid);
   });
 
   it("UIDVALIDITY가 바뀌면 그 폴더 cache를 비우고 다시 받는다", async () => {

@@ -30,6 +30,8 @@ export interface MailProvider {
   fetchDetail(folder: string, uidValidity: string, uid: number, opts: DetailOptions): Promise<MessageDetail>;
   /** header cache를 미리 채웁니다 (선택 기능). */
   warm?(folder: string): Promise<WarmResult>;
+  /** cache를 마지막으로 맞춘 때 (선택 기능, 화면 표시용) */
+  cacheSyncedAt?(): number | undefined;
 
   // ---- 쓰기 (2단계, docs/architecture.md §6.5, §7) ----
   // 공통 규칙
@@ -157,6 +159,8 @@ export interface SummaryCache {
   /** UIDVALIDITY가 바뀌었거나 처음 보는 폴더: 기존 행을 모두 지우고 새로 시작합니다. */
   resetFolder(account: string, folder: string, uidValidity: string): void;
   markSynced(account: string, folder: string, at: number): void;
+  /** 계정의 폴더 중 가장 최근에 맞춘 때 (ms). 없으면 undefined */
+  lastSynced(account: string): number | undefined;
   cachedUids(account: string, folder: string): number[];
   upsert(account: string, folder: string, rows: CachedRow[]): void;
   updateFlags(account: string, folder: string, updates: Array<{ uid: number; flags: string[]; labels?: string[] }>): void;
