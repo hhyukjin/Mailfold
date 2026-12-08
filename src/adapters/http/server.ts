@@ -19,6 +19,7 @@ import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middlew
 import { getOAuthProtectedResourceMetadataUrl, mcpAuthRouter } from "@modelcontextprotocol/sdk/server/auth/router.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { BulkService } from "../../core/bulk.js";
+import type { AccountManager } from "../../accounts/manager.js";
 import type { MailService } from "../../core/mail-service.js";
 import { createMcpServer } from "../mcp/server.js";
 import { createApi } from "./api.js";
@@ -46,6 +47,8 @@ export interface HttpOptions {
   ui?: boolean;
   /** 웹 UI 계정 닉네임·색 저장 파일 (보통 data/ui-settings.json). 없으면 메모리에만 둡니다. */
   uiSettingsPath?: string;
+  /** 계정 관리 API (도구 > 계정 관리). 없으면 그 API는 404 */
+  accounts?: AccountManager;
 }
 
 const UI_DIR = fileURLToPath(new URL("./ui/", import.meta.url));
@@ -92,7 +95,7 @@ export function createHttpServer(service: MailService, options: HttpOptions = {}
   if (opts.auth) return createServer(remoteApp(service, opts, opts.auth));
   const path = opts.path ?? "/mcp";
   const maxBody = opts.maxBodyBytes ?? 1_000_000;
-  const api = opts.ui === false ? undefined : createApi(service, opts.bulk, new UiSettings(() => service.listAccounts(), opts.uiSettingsPath));
+  const api = opts.ui === false ? undefined : createApi(service, opts.bulk, new UiSettings(() => service.listAccounts(), opts.uiSettingsPath), opts.accounts);
 
   return createServer(async (req, res) => {
     try {

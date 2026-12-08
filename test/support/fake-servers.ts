@@ -139,6 +139,7 @@ export async function startFakeSmtp(opts: { secure?: boolean; noStartTls?: boole
     },
     logger: false,
   });
+  server.on("error", () => undefined); // 클라이언트가 인증서를 거부하고 끊는 시험에서 서버 쪽 오류는 무시
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
   const port = (server.server.address() as AddressInfo).port;
   return {

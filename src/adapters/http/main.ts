@@ -38,7 +38,7 @@ async function main() {
 
   const app = await createApp();
   const uiSettingsPath = process.env.MAILFOLD_UI_SETTINGS ?? resolve(defaultRoot(), "data", "ui-settings.json");
-  const server = createHttpServer(app.service, { bulk: app.bulk, uiSettingsPath, ...(auth ? { auth } : {}) });
+  const server = createHttpServer(app.service, { bulk: app.bulk, uiSettingsPath, accounts: app.accounts, ...(auth ? { auth } : {}) });
   server.listen(port, "127.0.0.1", () => {
     const n = app.service.listAccounts().length;
     if (auth) {

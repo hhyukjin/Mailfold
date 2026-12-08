@@ -5,6 +5,7 @@
  * - Host/Origin 검사는 server.ts가 먼저 합니다. 여기서는 모든 POST에 같은 Origin과 X-Mailfold 헤더를 요구합니다
  *   (다른 사이트의 form/fetch가 메일을 바꾸지 못하게: custom header는 cross-origin에서 preflight가 필요하고, 우리는 응답하지 않습니다).
  */
+import type { AccountManager } from "../../accounts/manager.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
 import { MAX_PLAN_MESSAGES, type BulkService, type Job, type Plan } from "../../core/bulk.js";
@@ -31,7 +32,7 @@ const schemas = {
 
 type Handler = (body: unknown, url: URL) => Promise<unknown> | unknown;
 
-export function createApi(service: MailService, bulk: BulkService, settings: UiSettings = new UiSettings(() => service.listAccounts())) {
+export function createApi(service: MailService, bulk: BulkService, settings: UiSettings = new UiSettings(() => service.listAccounts()), accounts?: AccountManager) {
   const bodies = new BodyCache(service);
   /** 메일 HTML을 정리한 별도 문서. 웹 UI가 sandbox iframe으로 엽니다. images=1이면 원격 이미지 허용. */
   const messageFrame = async (res: ServerResponse, url: URL) => {
@@ -73,6 +74,7 @@ export function createApi(service: MailService, bulk: BulkService, settings: UiS
     "/api/jobs": () => ({ jobs: bulk.listJobs().map(presentJob) }),
     "/api/job": (_b, url) => presentJob(bulk.getJob(url.searchParams.get("id") ?? "")),
     "/api/ui-settings": () => settings.get(),
+    ...(accounts ? { "/api/account-presets": () => ({ presets: accounts.presets() }) } : {}),
   };
   const post: Record<string, Handler> = {
     "/api/search": (b) => {
@@ -112,6 +114,8 @@ export function createApi(service: MailService, bulk: BulkService, settings: UiS
       const x = parse(schemas.undo, b);
       return presentJob(await bulk.undo(x.jobId));
     },
+    // 계정 관리 (도구 > 계정 관리). 연결 테스트는 읽기만 하고 아무것도 저장하지 않습니다.
+    ...(accounts ? { "/api/accounts/test": (b: unknown) => accounts.test(b) } : {}),
   };
 
   /** 처리했으면 true. /api/로 시작하지 않으면 false. */
