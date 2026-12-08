@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { accountsFromEnv, applyAccountSettings, parseAccountSettings, type AccountConfig } from "./accounts.js";
+import { AccountConfigError, accountsFromEnv, applyAccountSettings, parseAccountSettings, type AccountConfig } from "./accounts.js";
 import { readEnvFile } from "./env-file.js";
 import { parseProviders, ProvidersConfigError, type Providers } from "./providers.js";
 
@@ -14,6 +14,14 @@ import { parseProviders, ProvidersConfigError, type Providers } from "./provider
 export interface ConfigSource {
   loadProviders(): Promise<Providers>;
   loadAccounts(): Promise<AccountConfig[]>;
+  /** 화면에서 만든 계정의 저장소 변경 표시 (바뀌었으면 다시 읽음). 없으면 변경 감지를 하지 않음 */
+  version?(): number;
+}
+
+/** 화면에서 만든 계정 저장소가 ConfigSource에 주는 것 (infra/account-store.ts의 AccountStore) */
+export interface StoredAccountsSource {
+  loadConfigs(): Promise<AccountConfig[]>;
+  version(): number;
 }
 
 export interface FileConfigSourceOptions {
@@ -22,6 +30,8 @@ export interface FileConfigSourceOptions {
   envPath?: string;
   providersPath?: string;
   accountsPath?: string;
+  /** 화면에서 만든 계정 (암호화 저장소). .env 계정과 함께 읽습니다 */
+  store?: StoredAccountsSource;
 }
 
 /**
@@ -34,8 +44,10 @@ export class FileConfigSource implements ConfigSource {
   readonly envPath: string;
   readonly providersPath: string;
   readonly accountsPath: string;
+  readonly store?: StoredAccountsSource;
 
   constructor(opts: FileConfigSourceOptions = {}) {
+    if (opts.store) this.store = opts.store;
     const root = opts.rootDir ?? process.cwd();
     this.envPath = opts.envPath ?? join(root, ".env");
     this.providersPath = opts.providersPath ?? join(root, "config", "providers.json");
@@ -51,9 +63,20 @@ export class FileConfigSource implements ConfigSource {
 
   async loadAccounts(): Promise<AccountConfig[]> {
     const providers = await this.loadProviders();
-    const accounts = accountsFromEnv(readEnvFile(this.envPath), providers);
+    const fromEnv = accountsFromEnv(readEnvFile(this.envPath), providers).map((a) => ({ ...a, origin: "env" as const }));
+    const fromStore = this.store ? await this.store.loadConfigs() : [];
+    const envIds = new Set(fromEnv.map((a) => a.id));
+    const clash = fromStore.filter((a) => envIds.has(a.id)).map((a) => a.id);
+    if (clash.length > 0) {
+      throw new AccountConfigError(`계정 ID가 .env와 계정 저장소에 함께 있습니다: ${clash.join(", ")}. 한쪽을 지워 주세요 (어느 쪽을 쓸지 추측하지 않습니다).`);
+    }
+    const accounts = [...fromEnv, ...fromStore];
     if (!existsSync(this.accountsPath)) return accounts;
     const settings = parseAccountSettings(readFileSync(this.accountsPath, "utf8"), this.accountsPath);
     return applyAccountSettings(accounts, settings, this.accountsPath);
+  }
+
+  version(): number {
+    return this.store?.version() ?? 0;
   }
 }
