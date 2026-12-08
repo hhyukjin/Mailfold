@@ -7,7 +7,7 @@
  *           server는 그대로 127.0.0.1에만 열고, cloudflared가 그 주소로 전달합니다.
  */
 import { resolve } from "node:path";
-import { createApp, defaultRoot } from "../../app.js";
+import { createApp, defaultRoot, watchAccountStore } from "../../app.js";
 import { loadOwner } from "./auth/owner.js";
 import { authDbPath, ownerPath } from "./auth/paths.js";
 import { MailfoldOAuthProvider } from "./auth/provider.js";
@@ -66,6 +66,9 @@ async function main() {
   };
   warm(true);
   setInterval(() => warm(false), 5 * 60_000).unref();
+
+  // 웹 UI(다른 프로세스)가 계정 저장소를 바꾸면 몇 초 안에 따라갑니다 (재시작 없이).
+  watchAccountStore(app);
 
   const shutdown = async () => {
     server.close();

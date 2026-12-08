@@ -165,6 +165,14 @@
       - 선택 막대: 배경은 원래 불투명. 둘레 틈(상단 메뉴와 8px, 옆·아래, 둥근 모서리)을 box-shadow 페이지 배경색으로 덮음.
       - 스크린샷 docs/ui-review/fix-d(한 덩어리 시도), fix-e(목록 끝까지), fix-e2(최종, 화면 아래까지) (commit 안 함).
 
+## 계정 관리 (2026-12-08, 소유자 "추천안대로 전부 진행")
+- 설계·결과: docs/design-accounts.md §9 (설계와 달라진 점과 이유 포함).
+- 단계별 commit: 규칙 분리 → 암호화 저장소 → 연결 테스트 API → 관리 API·재시작 없는 반영 → 화면 → stdio 반영·문서 → .env 계정 옮기기.
+- 시험은 가짜 IMAP/SMTP(test/support/fake-servers.ts)와 임시 폴더 저장소·키 파일로만. 실제 키체인 항목·data/accounts.json은 만들지 않음.
+  키체인 코드는 가짜 SecurityRunner로 시험(키가 명령줄 인자가 아니라 stdin으로 가는지 확인).
+- 스크린샷: docs/ui-review/accounts/ (commit 안 함). 가짜 서버 스크립트는 scratchpad에만 두었음.
+- 실제 계정으로 확인할 것(소유자가 직접): 도구 > 계정 관리에서 계정 하나 추가 → 키체인 "Mailfold" 항목이 생기는지, 허용 창이 뜨는지.
+
 ## 다음에 할 일 후보
 - 원격 쓰기 구현 (architecture §12.1 순서): scope별 tool 등록 → consent scope 선택 → apply_plan OTP → 원격 웹 UI 세션 → 5단계 발송.
 - 네이버 실제 정리: Mailfold-정리 폴더로 move하는 흐름을 지정 테스트 메일로 확인 (표시 제한 확인 포함).

@@ -6,7 +6,7 @@
  */
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { createMcpServer } from "../mcp/server.js";
-import { createApp } from "../../app.js";
+import { createApp, watchAccountStore } from "../../app.js";
 
 async function main() {
   const app = await createApp();
@@ -22,6 +22,9 @@ async function main() {
       console.error(`[mailfold] cache 준비됨 (${done})${failed ? ` 실패: ${failed}` : ""}`);
     })
     .catch((e) => console.error(`[mailfold] cache 준비 실패: ${e instanceof Error ? e.message : e}`));
+
+  // 웹 UI(다른 프로세스)가 계정 저장소를 바꾸면 몇 초 안에 따라갑니다 (재시작 없이).
+  watchAccountStore(app);
 
   const shutdown = async () => {
     await server.close().catch(() => undefined);

@@ -13,7 +13,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { AccountManager } from "../../src/accounts/manager.js";
 import { createMcpServer } from "../../src/adapters/mcp/server.js";
 import { createHttpServer } from "../../src/adapters/http/server.js";
-import { createApp, type App } from "../../src/app.js";
+import { createApp, watchAccountStore, type App } from "../../src/app.js";
 import { FileConfigSource } from "../../src/config/source.js";
 import { AccountStore, EnvKeySource, FileKeySource } from "../../src/infra/account-store.js";
 import { createImapClient } from "../../src/providers/imap-client.js";
@@ -219,5 +219,17 @@ describe("다른 프로세스의 저장소 변경 (stdio MCP)", () => {
     other.remove("mail1");
     expect(await app.reload()).toEqual({ added: [], removed: ["mail1"], changed: [] });
     expect(ids()).toEqual(["naver1"]);
+  });
+
+  it("watchAccountStore: 다른 프로세스가 저장소를 바꾸면 몇 초 안에 스스로 다시 읽음", async () => {
+    const stop = watchAccountStore(app, 50);
+    try {
+      const other = new AccountStore(store.path, { env: new EnvKeySource({}), file: new FileKeySource(join(root, "data", "master.key")) });
+      await other.add({ id: "mail1", preset: "custom", profile: "generic", label: "직접 입력", email: "me@test.example", login: TEST_USER, password: TEST_PASS, imap: { host: "127.0.0.1", port: imap.port, security: "tls" }, smtp: { host: "127.0.0.1", port: smtp.port, security: "tls" } });
+      await vi.waitFor(() => expect(ids()).toEqual(["naver1", "mail1"]), { timeout: 2000 });
+      expect(logs.join("\n")).toContain("계정 다시 읽음: 추가 mail1");
+    } finally {
+      stop();
+    }
   });
 });

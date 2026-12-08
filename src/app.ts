@@ -156,3 +156,29 @@ export async function createApp(opts: AppOptions = {}): Promise<App> {
     },
   };
 }
+
+/**
+ * 계정 저장소 파일이 바뀌었는지 몇 초마다 보고, 바뀌었으면 계정을 다시 읽습니다.
+ * Claude Desktop의 stdio MCP와 웹 UI(HTTP)는 서로 다른 프로세스라, 한쪽에서 계정을 바꾸면 다른 쪽이 이렇게 따라옵니다.
+ * 파일의 수정 시각만 보므로 가볍고, 다시 읽다가 실패하면(키체인 잠김 등) 지금 계정을 그대로 두고 다음에 다시 시도합니다.
+ */
+export function watchAccountStore(app: App, everyMs = 3000): () => void {
+  let seen = app.configVersion();
+  let busy = false;
+  const timer = setInterval(() => {
+    const v = app.configVersion();
+    if (v === seen || busy) return;
+    busy = true;
+    app
+      .reload()
+      .then((r) => {
+        seen = v;
+        const parts = [r.added.length ? `추가 ${r.added.join(", ")}` : "", r.removed.length ? `제외 ${r.removed.join(", ")}` : "", r.changed.length ? `변경 ${r.changed.join(", ")}` : ""].filter(Boolean);
+        if (parts.length) console.error(`[mailfold] 계정 다시 읽음: ${parts.join(" · ")}`);
+      })
+      .catch((e) => console.error(`[mailfold] 계정 저장소를 다시 읽지 못했습니다 (지금 계정 유지): ${e instanceof Error ? e.message : e}`))
+      .finally(() => (busy = false));
+  }, everyMs);
+  timer.unref?.();
+  return () => clearInterval(timer);
+}
