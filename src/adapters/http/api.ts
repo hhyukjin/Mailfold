@@ -10,6 +10,8 @@ import { z } from "zod";
 import { MAX_PLAN_MESSAGES, type BulkService, type Job, type Plan } from "../../core/bulk.js";
 import { asMailfoldError, validationError } from "../../core/errors.js";
 import { MAX_UPDATE_IDS, type MailService } from "../../core/mail-service.js";
+import type { MessageDetail } from "../../core/types.js";
+import { mailFrameCsp, mailFrameDocument, sanitizeMailHtml } from "./mail-html.js";
 import { UiSettings } from "./ui-settings.js";
 
 export const CSRF_HEADER = "x-mailfold";
@@ -30,6 +32,22 @@ const schemas = {
 type Handler = (body: unknown, url: URL) => Promise<unknown> | unknown;
 
 export function createApi(service: MailService, bulk: BulkService, settings: UiSettings = new UiSettings(() => service.listAccounts())) {
+  const bodies = new BodyCache(service);
+  /** 메일 HTML을 정리한 별도 문서. 웹 UI가 sandbox iframe으로 엽니다. images=1이면 원격 이미지 허용. */
+  const messageFrame = async (res: ServerResponse, url: URL) => {
+    const m = await bodies.load(url.searchParams.get("id") ?? "");
+    const allow = url.searchParams.get("images") === "1";
+    const r = sanitizeMailHtml(m.html ?? "", { inline: inlineMap(m.inlineImages), allowRemoteImages: allow });
+    res.writeHead(200, {
+      "content-type": "text/html; charset=utf-8",
+      "content-security-policy": mailFrameCsp(allow),
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "no-referrer",
+      "cache-control": "no-store",
+    });
+    res.end(mailFrameDocument(r));
+    return true;
+  };
   const parse = <T>(schema: z.ZodType<T>, body: unknown): T => {
     const r = schema.safeParse(body ?? {});
     if (!r.success) throw validationError(`입력이 올바르지 않습니다: ${r.error.issues.map((i) => `${i.path.join(".") || "(전체)"} ${i.message}`).join(", ")}`);
@@ -45,7 +63,12 @@ export function createApi(service: MailService, bulk: BulkService, settings: UiS
         partial: r.partial,
       };
     },
-    "/api/message": (_b, url) => service.getMessage(url.searchParams.get("id") ?? "", { maxChars: 20_000 }),
+    "/api/message": async (_b, url) => {
+      const { html, inlineImages, ...m } = await bodies.load(url.searchParams.get("id") ?? "");
+      if (!html) return m;
+      const r = sanitizeMailHtml(html, { inline: inlineMap(inlineImages) });
+      return { ...m, htmlInfo: { remoteImages: r.remoteImages, inlineImages: r.inlineImages, links: r.links, warnedLinks: r.warnedLinks, truncated: r.truncated } };
+    },
     "/api/jobs": () => ({ jobs: bulk.listJobs().map(presentJob) }),
     "/api/job": (_b, url) => presentJob(bulk.getJob(url.searchParams.get("id") ?? "")),
     "/api/ui-settings": () => settings.get(),
@@ -94,6 +117,7 @@ export function createApi(service: MailService, bulk: BulkService, settings: UiS
   return async function handle(req: IncomingMessage, res: ServerResponse, url: URL, readBody: () => Promise<unknown>, sameOrigin: boolean): Promise<boolean> {
     if (!url.pathname.startsWith("/api/")) return false;
     try {
+      if (req.method === "GET" && url.pathname === "/api/message-frame") return await messageFrame(res, url);
       if (req.method === "GET" && get[url.pathname]) return reply(res, 200, await get[url.pathname]!(undefined, url));
       if (req.method === "POST" && post[url.pathname]) {
         if (!sameOrigin || req.headers[CSRF_HEADER] !== "1") return reply(res, 403, { error: { code: "FORBIDDEN", message: "웹 UI에서 보낸 요청만 받습니다." } });
@@ -107,6 +131,28 @@ export function createApi(service: MailService, bulk: BulkService, settings: UiS
       return reply(res, status, { error: { code: err.code, message: err.message, ...(err.hint ? { hint: err.hint } : {}) } });
     }
   };
+}
+
+/**
+ * 본문 HTML 캐시: /api/message가 읽은 원문 HTML을 잠시 두었다가 /api/message-frame(iframe)이 다시 쓰게 합니다
+ * (메일 서버에서 두 번 받지 않게). 최근 20통, 10분.
+ */
+class BodyCache {
+  private readonly items = new Map<string, { at: number; detail: MessageDetail }>();
+  constructor(private readonly service: MailService) {}
+  async load(id: string): Promise<MessageDetail> {
+    const hit = this.items.get(id);
+    if (hit && Date.now() - hit.at < 10 * 60_000) return hit.detail;
+    const detail = await this.service.getMessage(id, { maxChars: 20_000, withHtml: true });
+    this.items.delete(id);
+    this.items.set(id, { at: Date.now(), detail });
+    while (this.items.size > 20) this.items.delete(this.items.keys().next().value!);
+    return detail;
+  }
+}
+
+function inlineMap(images: MessageDetail["inlineImages"]) {
+  return new Map((images ?? []).flatMap((i) => [i.cid, i.cid.toLowerCase()].map((k) => [k, `data:${i.contentType};base64,${i.content.toString("base64")}`] as const)));
 }
 
 function reply(res: ServerResponse, status: number, body: unknown) {
