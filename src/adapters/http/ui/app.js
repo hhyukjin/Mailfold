@@ -359,6 +359,7 @@ function setSideCollapsed(on, { save = true } = {}) {
   btn.querySelector(".side-collapse-icon").textContent = on ? "»" : "«";
   if (save) store(SIDE_KEY, on ? "1" : "0");
   renderSidebar();
+  renderCacheStatus();
 }
 function store(key, value) {
   try {
@@ -449,6 +450,58 @@ async function loadSidebar() {
   }
   state.foldersLoaded = true;
   renderSidebar();
+}
+
+// ───────────── 캐시 상태 (사이드바 아래) ─────────────
+
+/**
+ * 서버가 계정별 메일 목록 cache를 맞추는 중인지, 마지막으로 맞춘 때가 언제인지 작게 보여 줍니다.
+ * 맞추는 중에는 2초마다, 아니면 1분마다 다시 묻습니다. (목록의 읽음·별표는 cache와 상관없이 볼 때마다 서버에서 새로 받음)
+ */
+const cacheState = { timer: 0, last: null };
+async function pollCacheStatus() {
+  clearTimeout(cacheState.timer);
+  let syncing = false;
+  try {
+    cacheState.last = await api("/api/cache-status");
+    syncing = cacheState.last.accounts.some((a) => a.state === "syncing");
+  } catch {
+    /* 상태 표시는 못 해도 화면은 그대로 */
+  }
+  renderCacheStatus();
+  cacheState.timer = setTimeout(pollCacheStatus, syncing ? 2000 : 60_000);
+}
+function ago(iso) {
+  const m = Math.floor((Date.now() - Date.parse(iso)) / 60_000);
+  return m < 1 ? "방금" : m < 60 ? `${m}분 전` : `${Math.floor(m / 60)}시간 전`;
+}
+function renderCacheStatus() {
+  const p = document.getElementById("cache-status");
+  const r = cacheState.last;
+  if (!r || !r.accounts.length) return put(p);
+  const syncing = r.accounts.filter((a) => a.state === "syncing");
+  const failed = r.accounts.filter((a) => a.state === "failed");
+  const times = r.accounts.map((a) => a.lastSyncedAt).filter(Boolean).sort();
+  const detail = r.accounts
+    .map((a) => `${accountName(a.account)}: ${a.state === "syncing" ? `맞추는 중 ${a.foldersDone}/${a.foldersTotal} 폴더` : a.state === "failed" ? `실패 (${a.error ?? ""})` : a.lastSyncedAt ? `${ago(a.lastSyncedAt)} 맞춤` : "아직 안 맞춤"}${a.added ? ` · 새 메일 ${fmtNum(a.added)}통` : ""}`)
+    .join("\n");
+  p.className = `cache-status${syncing.length ? " syncing" : failed.length ? " failed" : ""}`;
+  p.title = detail;
+  const short = state.sideCollapsed;
+  const text = syncing.length
+    ? short
+      ? "맞추는 중"
+      : `메일 목록 맞추는 중 · ${syncing.map((a) => `${accountName(a.account)} ${a.foldersDone}/${a.foldersTotal}`).join(", ")}`
+    : failed.length
+      ? short
+        ? "실패"
+        : `동기화 실패: ${failed.map((a) => accountName(a.account)).join(", ")} (마우스를 올리면 이유)`
+      : times.length
+        ? short
+          ? ago(times[0])
+          : `마지막 동기화 ${ago(times[0])}`
+        : "";
+  put(p, el("span", { class: "dot", "aria-hidden": "true" }), text);
 }
 
 // ───────────── 검색 조건 ─────────────
@@ -1453,6 +1506,7 @@ async function main() {
   showTab(location.hash.slice(1) || "mail");
   initSideCollapsed();
   watchLayout();
+  void pollCacheStatus();
   renderSkeleton();
   // 목록과 폴더 수(STATUS)를 함께 읽습니다. 폴더 수는 폴더가 많으면 조금 걸립니다.
   await Promise.all([go({ account: "", folder: "INBOX" }).catch((e) => toast(e.message)), loadSidebar()]);

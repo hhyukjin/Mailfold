@@ -69,6 +69,7 @@ export function createApi(service: MailService, bulk: BulkService, settings: UiS
       const r = sanitizeMailHtml(html, { inline: inlineMap(inlineImages) });
       return { ...m, htmlInfo: { remoteImages: r.remoteImages, inlineImages: r.inlineImages, links: r.links, warnedLinks: r.warnedLinks, truncated: r.truncated } };
     },
+    "/api/cache-status": () => service.cacheStatus(),
     "/api/jobs": () => ({ jobs: bulk.listJobs().map(presentJob) }),
     "/api/job": (_b, url) => presentJob(bulk.getJob(url.searchParams.get("id") ?? "")),
     "/api/ui-settings": () => settings.get(),

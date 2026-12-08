@@ -48,15 +48,24 @@ async function main() {
       console.log(`[mailfold] MCP server: http://127.0.0.1:${port}/mcp (이 PC에서만 접속 가능, 계정 ${n}개)`);
     }
   });
-  // header cache를 background로 채웁니다. tool 요청은 그동안에도 받습니다 (같은 계정 요청은 순서대로 처리).
-  void app.service
-    .warmCache()
-    .then((r) => {
-      const done = r.accounts.map((a) => `${a.account} +${a.added}`).join(", ");
-      const failed = r.partial.map((p) => `${p.account}: ${p.error}`).join("; ");
-      console.error(`[mailfold] cache 준비됨 (${done})${failed ? ` 실패: ${failed}` : ""}`);
-    })
-    .catch((e) => console.error(`[mailfold] cache 준비 실패: ${e instanceof Error ? e.message : e}`));
+  // header cache를 background로 채웁니다. 요청은 그동안에도 받습니다 (warm은 조각마다 연결을 놓아 화면 요청이 끼어듦).
+  // 그 뒤 5분마다 다시 맞춥니다 (새 메일 header만 받고 지워진 메일 정리, 읽음·별표는 화면이 볼 때 새로 받음).
+  let warming = false;
+  const warm = (first: boolean) => {
+    if (warming) return;
+    warming = true;
+    void app.service
+      .warmCache()
+      .then((r) => {
+        const done = r.accounts.map((a) => `${a.account} +${a.added}`).join(", ");
+        const failed = r.partial.map((p) => `${p.account}: ${p.error}`).join("; ");
+        if (first || failed || r.accounts.some((a) => a.added > 0)) console.error(`[mailfold] cache 준비됨 (${done})${failed ? ` 실패: ${failed}` : ""}`);
+      })
+      .catch((e) => console.error(`[mailfold] cache 준비 실패: ${e instanceof Error ? e.message : e}`))
+      .finally(() => (warming = false));
+  };
+  warm(true);
+  setInterval(() => warm(false), 5 * 60_000).unref();
 
   const shutdown = async () => {
     server.close();
