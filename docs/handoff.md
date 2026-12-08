@@ -132,6 +132,15 @@
       - 확인: 가짜 데이터 server(스크래치 fake-server.mts)에서 키보드 이동·선택·휴지통 확인·되돌리기·쪽 넘김·전체 선택. 스크린샷 docs/ui-review/after-a (commit 안 함).
       - 남은 점: 되돌리기로 돌아온 메일은 UID가 새로 생겨 목록 맨 앞에 나옴(검색 paging이 UID 순서 기준, §8.3).
 
+- [x] P. 웹 UI 외형 개편 B (2026-12-08, 소유자가 시안 "전체 적용" 선택). 시안: Claude artifact(디자인 캔버스) Main·Dark·Spec.
+      - 글꼴 IBM Plex Sans KR 400/500/600: @fontsource/ibm-plex-sans-kr 의존성, server가 /ui/fonts.css(woff2만, 경로 바꿈)와 /ui/fonts/<파일>(이름 정규식으로만)을 줌.
+      - 색 토큰 시안대로(라이트·다크), <html data-theme> + theme.js(그리기 전 적용), 도구 메뉴에 자동·라이트·다크.
+      - 계정 닉네임·색: src/adapters/http/ui-settings.ts (팔레트 10색, 기본 닉네임 별칭→NAME→ID, data/ui-settings.json, GET/POST /api/ui-settings).
+        AccountInfo에 name(설정 표시 이름) 추가 → MCP list_accounts에도 보임(비밀 아님).
+      - 시안과 다른 점: 계정 색 라이트 일부를 어둡게(청록 #0E7272, 황토 #9A5C00, 자홍 #B3355F, 초록 #2B742E; 선택 배경 위 대비 4.5 맞춤),
+        검색은 보낸 사람·제목 두 칸 + 검색·초기화 버튼 유지, 접힌 사이드바 수는 전체 메일 수.
+      - 테스트 270개 (ui-settings 5, web-ui 2 추가). 스크린샷 docs/ui-review/after-b (commit 안 함).
+
 ## 다음에 할 일 후보
 - 원격 쓰기 구현 (architecture §12.1 순서): scope별 tool 등록 → consent scope 선택 → apply_plan OTP → 원격 웹 UI 세션 → 5단계 발송.
 - 네이버 실제 정리: Mailfold-정리 폴더로 move하는 흐름을 지정 테스트 메일로 확인 (표시 제한 확인 포함).
