@@ -141,6 +141,13 @@
         검색은 보낸 사람·제목 두 칸 + 검색·초기화 버튼 유지, 접힌 사이드바 수는 전체 메일 수.
       - 테스트 270개 (ui-settings 5, web-ui 2 추가). 스크린샷 docs/ui-review/after-b (commit 안 함).
 
+- [x] Q. 웹 UI 본문 원본 모양 보기 (2026-12-08, 소유자 질문 "본문이 깨지는 건 어쩔 수 없나" → A안).
+      - 원인: 웹 UI가 글자 본문(text/plain, 없으면 HTML 태그 제거)만 보여 줌. 실제 메일 59통(5계정, 읽기만) 모두 HTML, 문자 집합 깨짐 0, 원격 이미지 대부분, cid 0.
+      - provider: parseMessageSource(원문 → 본문, imap-provider) + DetailOptions.withHtml(웹 UI만: 원래 HTML·cid 이미지). MCP 결과 모양은 그대로.
+      - src/adapters/http/mail-html.ts: htmlparser2 허용 목록 정리, 원격 이미지 차단/허용, cid → data:, CSS url 규칙, 링크 속성·도메인 불일치 경고.
+      - /api/message에 htmlInfo(수만), /api/message-frame?id&images=1 (정리된 문서 + CSP default-src 'none', sandbox). 원문은 최근 20통 10분 캐시.
+      - 남은 위험: 메일 CSS로 경고 표시를 가릴 수는 있음(무작위 class·!important로 어렵게만), 링크 추적 주소(googleapis 등)도 경고로 보임.
+
 ## 다음에 할 일 후보
 - 원격 쓰기 구현 (architecture §12.1 순서): scope별 tool 등록 → consent scope 선택 → apply_plan OTP → 원격 웹 UI 세션 → 5단계 발송.
 - 네이버 실제 정리: Mailfold-정리 폴더로 move하는 흐름을 지정 테스트 메일로 확인 (표시 제한 확인 포함).
