@@ -130,9 +130,10 @@ export class BulkService {
 
   // ───────────────────────── plan ─────────────────────────
 
-  async plan(input: { action: BulkAction; filter: unknown; destination?: string; includeProtected?: boolean }): Promise<Plan> {
+  async plan(input: { action: PlanAction; filter: unknown; destination?: string; includeProtected?: boolean }): Promise<Plan> {
     const { action } = input;
-    const includeProtected = input.includeProtected ?? false;
+    // 복원(휴지통 → 받은편지함)은 메일을 되살리는 쪽이라 보호 규칙으로 빼지 않습니다. 웹 UI "검색 결과 모두 선택"에서만 씁니다.
+    const includeProtected = action === "restore" ? true : (input.includeProtected ?? false);
     const destination = input.destination?.trim() || undefined;
     let filter = normalizeFilter(input.filter);
 
@@ -176,6 +177,9 @@ export class BulkService {
       const role = folders.find((f) => f.path === r.folder)?.role;
       if (MOVE_ACTIONS.has(action) && role === "trash") {
         throw validationError(`[${r.account}] 휴지통 안의 메일은 대량 작업 대상으로 삼지 않습니다.`);
+      }
+      if (action === "restore" && role !== "trash") {
+        throw validationError(`[${r.account}] 복원은 휴지통에 있는 메일에만 할 수 있습니다 (${r.folder}).`, "휴지통 폴더를 골라 다시 검색해 주세요.");
       }
       if (action === "move" && !folders.some((f) => f.path === destination && f.selectable)) {
         throw notFoundError(`[${r.account}] "${destination}" 폴더가 없습니다.`, "create_folder로 먼저 만들어 주세요.");

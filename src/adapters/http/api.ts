@@ -20,6 +20,7 @@ const schemas = {
   stats: z.object({ filter: z.unknown().optional(), groupBy: z.enum(["sender", "domain", "month", "folder", "account"]), top: z.number().int().min(1).max(50).optional() }),
   update: z.object({ ids: z.array(z.string().min(1)).min(1).max(MAX_UPDATE_IDS), action: z.enum([...ACTIONS, "restore"]), destination: z.string().min(1).max(200).optional() }),
   createFolder: z.object({ account: z.string().min(1), path: z.string().min(1).max(200) }),
+  planFilter: z.object({ action: z.enum([...ACTIONS, "restore"]), filter: z.unknown(), destination: z.string().min(1).max(200).optional() }),
   planIds: z.object({ ids: z.array(z.string().min(1)).min(1).max(MAX_PLAN_MESSAGES), action: z.enum([...ACTIONS, "restore"]), destination: z.string().min(1).max(200).optional() }),
   apply: z.object({ planId: z.string().min(1), fingerprint: z.string().min(1) }),
   undo: z.object({ jobId: z.string().min(1) }),
@@ -68,6 +69,12 @@ export function createApi(service: MailService, bulk: BulkService) {
     "/api/plan-ids": async (b) => {
       const x = parse(schemas.planIds, b);
       return presentPlan(await bulk.planIds({ ids: x.ids, action: x.action, ...(x.destination ? { destination: x.destination } : {}) }));
+    },
+    // "검색 결과 N통 모두 선택": 불러온 목록이 아니라 검색 조건 전체로 계획. MCP plan_bulk_action과 같은 규칙
+    // (조건 없는 계획 거부, 최대 5,000통, 별표·Gmail 중요·최근 7일 제외, 네이버 휴지통 1,000통)을 그대로 씁니다.
+    "/api/plan-filter": async (b) => {
+      const x = parse(schemas.planFilter, b);
+      return presentPlan(await bulk.plan({ action: x.action, filter: x.filter, ...(x.destination ? { destination: x.destination } : {}) }));
     },
     "/api/apply": async (b) => {
       const x = parse(schemas.apply, b);

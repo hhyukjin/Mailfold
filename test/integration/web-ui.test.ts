@@ -128,6 +128,18 @@ describe("웹 UI (로컬 모드)", () => {
     expect(f.INBOX!.messages.map((m) => m.subject)).toContain("지운 메일 0");
   });
 
+  it("검색 결과 모두 선택: 조건 기준 계획(/api/plan-filter)은 MCP와 같은 규칙", async () => {
+    const { post, json } = await start();
+    const noCond = await post("/api/plan-filter", { action: "mark_read", filter: {} });
+    expect(noCond.status).toBe(400);
+    expect((await noCond.json()).error.message).toContain("조건 없는");
+    const plan = await json(post("/api/plan-filter", { action: "mark_read", filter: { accounts: ["naver1"], from: ["aliexpress"] } }));
+    expect(plan.totals.messages).toBe(4);
+    expect(plan.samples.length).toBeGreaterThan(0);
+    const restore = await json(post("/api/plan-filter", { action: "restore", filter: { accounts: ["naver1"], folders: ["Deleted Messages"] } }));
+    expect(restore.totals.messages).toBe(2);
+  });
+
   it("화면 구성: 대량 정리 탭 없음, 메일·작업 기록 탭, 통계는 도구 메뉴 안", async () => {
     const { base } = await start();
     const html = await (await fetch(`${base}/ui`)).text();

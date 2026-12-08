@@ -528,3 +528,15 @@ describe("선택한 메일 일괄 처리 (planIds, 웹 UI)", () => {
     expect(await code(bulk.planIds({ ids: Array.from({ length: 5001 }, (_, i) => `x${i}`), action: "mark_read" }))).toBe("VALIDATION");
   });
 });
+
+describe("조건으로 복원 계획 (웹 UI 검색 결과 모두 선택)", () => {
+  it("휴지통 폴더 조건 → 보호 규칙 없이 받은편지함으로, 휴지통 밖이면 거부", async () => {
+    const { bulk, naver } = setup({ naverTrash: { messages: makeMessages(4, (i) => ({ uid: 500 + i, subject: `지운 메일 ${i}`, flagged: i === 0, date: "2026-12-04T00:00:00.000Z" })) } });
+    expect(await code(bulk.plan({ action: "restore", filter: { accounts: ["naver1"], folders: ["INBOX"] } }))).toBe("VALIDATION");
+    const p = await bulk.plan({ action: "restore", filter: { accounts: ["naver1"], folders: ["Deleted Messages"] } });
+    expect(p.totals.messages).toBe(4); // 별표·최근 메일도 포함
+    const job = await bulk.apply(p.id, p.fingerprint);
+    expect(job).toMatchObject({ status: "done", progress: { done: 4 } });
+    expect((await subjects(naver, "INBOX")).filter((s) => s.startsWith("지운 메일"))).toHaveLength(4);
+  });
+});
