@@ -177,7 +177,9 @@ main { padding: 0; }
 .filters label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 500; color: var(--muted); }
 
 /* ── 선택 막대 ── */
-.bulkbar { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 5px 10px; margin-bottom: 8px; min-height: 44px; position: sticky; top: 56px; z-index: 2; }
+.bulkbar { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 5px 10px; margin-bottom: 8px; min-height: 44px; position: sticky; top: 56px; z-index: 2;
+  /* 막대 위(상단 메뉴와의 틈)·옆·아래 8px를 페이지 배경으로 덮어, 스크롤된 목록이 막대 둘레(둥근 모서리 포함)로 비치지 않게 */
+  box-shadow: 0 0 0 8px var(--bg), 0 -8px 0 8px var(--bg); }
 .bulkbar.active { background: var(--tint); border-color: var(--tint-line); }
 .bulkbar .check { display: flex; align-items: center; gap: 10px; font-weight: 600; min-height: 32px; cursor: pointer; margin-right: 6px; }
 .bulkbar .pick-all input { width: 18px; height: 18px; margin: 0; }
@@ -244,14 +246,12 @@ main { padding: 0; }
 .kbd-hint { font-size: 12px; margin: 0 0 8px; }
 
 /* ── 본문 ── */
-.detail { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; position: sticky; top: var(--stick-top, 108px); max-height: calc(100vh - var(--stick-top, 108px) - 12px); overflow: auto; } /* 높이는 app.js fitDetail이 위치에 맞춰 다시 정함 */
+.detail { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; min-width: 0; } /* 따로 스크롤하지 않음. 넓은 화면의 위 여백은 app.js placeDetail */
 .detail h2 { font-size: 18px; font-weight: 600; margin: 0 0 6px; }
 .detail-head { display: flex; gap: 8px; align-items: start; justify-content: space-between; }
 .detail .close { min-width: 32px; color: var(--muted); }
 .detail pre { white-space: pre-wrap; word-break: break-word; font: inherit; border-top: 1px solid var(--soft); padding-top: 12px; }
-.detail.has-frame { display: flex; flex-direction: column; }
-.mail-body { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
-.detail.has-frame .mail-body { flex: 1; }
+.mail-body { display: flex; flex-direction: column; gap: 8px; }
 .body-tools { display: flex; flex-direction: column; gap: 6px; }
 .seg { display: inline-flex; width: max-content; }
 .seg button { min-height: 32px; border-radius: 0; font-size: 13px; }
@@ -261,7 +261,7 @@ main { padding: 0; }
 .img-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; padding: 6px 10px; border-radius: var(--radius); background: var(--warn-bg); font-size: 13px; }
 .img-bar button { min-height: 32px; font-size: 13px; }
 .link-warn { font-size: 13px; color: var(--danger); }
-.mail-frame { flex: 1; width: 100%; min-height: 360px; border: 1px solid var(--line); border-radius: var(--radius); background: #fff; }
+.mail-frame { display: block; width: 100%; height: 240px; border: 1px solid var(--line); border-radius: var(--radius); background: #fff; } /* 높이는 app.js fitFrame이 내용에 맞춤 */
 .mail-text a { word-break: break-all; }
 
 /* ── 알림, 대화 상자 ── */
@@ -323,8 +323,6 @@ progress { width: 100%; height: 12px; accent-color: var(--accent); }
 
 @media (max-width: 1100px) {
   .split { grid-template-columns: 1fr; }
-  .detail { position: static; max-height: none; }
-  .mail-frame { flex: none; height: 75vh; }
 }
 @media (max-width: 760px) {
   .top { gap: 12px; padding: 0 12px; }

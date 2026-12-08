@@ -198,10 +198,20 @@ describe("웹 UI (로컬 모드)", () => {
     expect(js).toContain('"aria-haspopup": "listbox"');
     expect(js).toContain('role: "option"');
     expect(js).not.toContain('type: "radio"');
-    // 3. 본문 창: 붙는 위치는 선택 막대 높이로(--stick-top), 높이는 화면 아래까지
-    expect(css).toMatch(/\.detail \{[^}]*top: var\(--stick-top/);
+    // 3. 본문 창: 따로 스크롤하지 않고 한 덩어리로 페이지와 함께 (sticky·max-height·overflow 없음),
+    //    열 때 선택 막대 아래(stickTop)에 놓고, 원본 모양 iframe은 내용 높이로 늘림
+    const detailRule = css.match(/\.detail \{[^}]*\}/)![0];
+    expect(detailRule).not.toMatch(/sticky|max-height|overflow/);
+    expect(css).not.toMatch(/\.mail-frame \{[^}]*(flex: 1|vh)/);
     expect(css).toContain("scroll-padding-top: var(--stick-top");
-    expect(js).toContain("function fitDetail()");
+    expect(js).toContain("function placeDetail()");
+    expect(js).toContain("function fitFrame(frame)");
+    expect(js).toContain("onload: (e) => fitFrame(e.currentTarget)");
+    expect(js).not.toContain("fitDetail");
+    // 3-2. 선택 막대 둘레를 페이지 배경으로 덮어 목록이 비치지 않게 (막대 자체도 불투명 배경)
+    const barRule = css.match(/\.bulkbar \{[^}]*\}/)![0];
+    expect(barRule).toContain("background: var(--panel)");
+    expect(barRule).toMatch(/box-shadow: 0 0 0 8px var\(--bg\), 0 -8px 0 8px var\(--bg\)/);
     // 4. 접기 버튼: 글자 없이 아이콘, 이름은 aria-label로
     expect(html).toMatch(/<button id="side-collapse"[^>]*aria-label="사이드바 접기"/);
     expect(html).not.toContain("side-collapse-text");
@@ -274,8 +284,10 @@ describe("웹 UI (로컬 모드)", () => {
     expect(plain.attachments).toEqual([{ filename: "logo.png", size: expect.any(Number), contentType: "image/png" }]);
 
     const js = await (await fetch(`${base}/ui/app.js`)).text();
-    expect(js).toContain('sandbox: "allow-popups allow-popups-to-escape-sandbox"');
-    expect(js).not.toMatch(/sandbox: "[^"]*allow-(scripts|same-origin)/);
+    // 높이를 재려고 같은 출처만 허용, 스크립트는 sandbox·CSP 둘 다 막음 (둘이 함께 있으면 sandbox를 벗어날 수 있으므로 scripts는 절대 없음)
+    expect(js).toContain('sandbox: "allow-same-origin allow-popups allow-popups-to-escape-sandbox"');
+    expect(js).not.toMatch(/sandbox: "[^"]*allow-(scripts|forms|top-navigation|modals)/);
+    expect(frame.headers.get("content-security-policy")).not.toMatch(/allow-scripts|script-src/);
   });
 
   it("한국어 문자 집합(EUC-KR, ks_c_5601-1987) 메일도 제목·본문이 깨지지 않는다", async () => {

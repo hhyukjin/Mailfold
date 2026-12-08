@@ -116,28 +116,59 @@ function unlockScroll() {
 }
 
 /**
- * 본문 창 높이: 넓은 화면에서 본문 창은 선택 막대 아래에 붙어(sticky) 스스로 스크롤합니다.
- * 붙는 위치(--stick-top)는 선택 막대의 실제 높이로 정하고, 높이는 "창 맨 위(붙기 전이면 지금 위치)부터 화면 아래까지"로
- * 맞춰 본문의 맨 위(제목)와 맨 아래가 가려지지 않게 합니다. 좁은 화면에서는 목록 아래에 놓이고 높이 제한이 없습니다.
+ * 본문 창: 따로 스크롤하는 칸이 아니라 제목·보낸 사람·버튼·본문이 한 덩어리로 페이지와 함께 스크롤됩니다.
+ * 넓은 화면(좌우 분할)에서는 메일을 열 때 본문 창의 맨 위를 지금 보이는 곳(선택 막대 바로 아래)에 놓습니다.
+ * 그래서 목록 아래쪽 메일을 열어도 제목부터 보이고, 본문이 목록보다 길면 페이지가 그만큼 길어져 끝까지 내려갈 수 있습니다.
+ * 좁은 화면에서는 목록 아래에 놓이고 그 위치로 스크롤합니다.
  */
 const TOP_BAR = 48;
+const narrowView = () => matchMedia("(max-width: 1100px)").matches;
 function stickTop() {
   return TOP_BAR + 8 + document.getElementById("bulkbar").offsetHeight + 8;
 }
-function fitDetail() {
+function placeDetail() {
   const box = document.getElementById("detail");
-  if (box.hidden || matchMedia("(max-width: 1100px)").matches) return void (box.style.maxHeight = box.style.height = "");
-  const top = Math.max(box.getBoundingClientRect().top, stickTop());
-  box.style.maxHeight = `${Math.max(160, Math.floor(innerHeight - top - 12))}px`;
-  // 원본 모양(iframe)은 본문 창 안을 채우고 iframe이 스스로 스크롤합니다
-  box.style.height = box.classList.contains("has-frame") ? box.style.maxHeight : "";
+  box.style.marginTop = "";
+  if (box.hidden || narrowView()) return;
+  const off = stickTop() - box.parentElement.getBoundingClientRect().top;
+  if (off > 0) box.style.marginTop = `${Math.round(off)}px`;
+}
+
+/**
+ * 원본 모양 iframe 높이를 내용 높이에 맞춥니다 (iframe 안 스크롤 없음).
+ * sandbox에 allow-same-origin이 있어 이 화면이 iframe 문서의 높이를 읽을 수 있습니다. allow-scripts는 없고
+ * CSP도 default-src 'none'이라 메일 쪽에서는 어떤 스크립트도 돌 수 없습니다.
+ * 아주 긴 메일은 FRAME_MAX에서 멈추고 그 안에서만 스크롤합니다 (안내 문구 표시).
+ */
+const FRAME_MAX = 30000;
+function fitFrame(frame) {
+  let doc;
+  try {
+    doc = frame.contentDocument;
+  } catch {
+    return;
+  }
+  if (!doc?.documentElement || !frame.isConnected) return;
+  const wrap = frame.parentElement;
+  wrap.style.minHeight = `${wrap.offsetHeight}px`; // 잠깐 높이 0으로 잴 때 페이지 길이·스크롤 위치가 튀지 않게
+  frame.style.height = "0px";
+  const h = Math.ceil(doc.documentElement.scrollHeight);
+  const edge = frame.offsetHeight - frame.clientHeight; // 테두리 (border-box)
+  frame.style.height = `${Math.min(Math.max(h, 40), FRAME_MAX) + edge}px`;
+  wrap.style.minHeight = "";
+  const note = wrap.querySelector(".frame-capped");
+  if (note) note.hidden = h <= FRAME_MAX;
+}
+function fitFrames() {
+  for (const f of document.querySelectorAll("#detail iframe.mail-frame")) fitFrame(f);
 }
 
 // ───────────── 본문: 원본 모양(격리된 iframe) | 글자만 ─────────────
 
 /**
  * HTML 메일은 서버가 정리한 문서(/api/message-frame)를 sandbox iframe으로 보여 줍니다.
- * sandbox에 allow-scripts·allow-same-origin이 없어 메일 안의 무엇도 스크립트를 돌리거나 이 화면에 손댈 수 없고,
+ * sandbox에 allow-scripts가 없고 문서 CSP도 default-src 'none'이라 메일 안의 무엇도 스크립트를 돌리거나 이 화면에 손댈 수 없고,
+ * (allow-same-origin은 이 화면이 iframe 문서의 높이를 읽기 위한 것: 스크립트가 없으니 메일 쪽에서는 쓸 수 없음)
  * 링크는 새 탭으로만 열립니다. 원격 이미지는 기본으로 막고, 누르면 이 메일에서만 보여 줍니다.
  */
 function bodyView(m, box) {
@@ -145,7 +176,6 @@ function bodyView(m, box) {
   let mode = m.htmlInfo ? "html" : "text";
   let images = false;
   const render = () => {
-    box.classList.toggle("has-frame", mode === "html");
     const info = m.htmlInfo;
     const tools = info
       ? el(
@@ -174,13 +204,21 @@ function bodyView(m, box) {
         ? el("iframe", {
             class: "mail-frame",
             title: `메일 본문: ${m.subject || "(제목 없음)"}`,
-            sandbox: "allow-popups allow-popups-to-escape-sandbox",
+            sandbox: "allow-same-origin allow-popups allow-popups-to-escape-sandbox",
             referrerpolicy: "no-referrer",
             src: `/api/message-frame?id=${encodeURIComponent(m.id)}&images=${images ? 1 : 0}`,
+            onload: (e) => {
+              fitFrame(e.currentTarget);
+              // 좁은 화면: 열 때는 본문이 짧아 끝까지 못 내려갔을 수 있으니, 방금 연 메일이면 한 번 더 제목 위치로
+              if (narrowView() && list.openId === m.id && Date.now() - (list.openedAt ?? 0) < 3000) box.scrollIntoView({ block: "start" });
+            },
           })
         : el("pre", { class: "mail-text" }, m.text ? linkify(m.text) : "(본문 없음)");
-    put(wrap, tools, content, mode === "text" && m.truncated ? el("div", { class: "muted" }, "본문이 길어 앞부분만 보여 줍니다.") : null);
-    fitDetail();
+    const capped =
+      mode === "html"
+        ? el("div", { class: "muted frame-capped", hidden: true }, "본문이 아주 길어 일부 높이까지만 펼쳤습니다. 나머지는 본문 안에서 스크롤하거나 '글자만'으로 보세요.")
+        : null;
+    put(wrap, tools, capped, content, mode === "text" && m.truncated ? el("div", { class: "muted" }, "본문이 길어 앞부분만 보여 줍니다.") : null);
   };
   render();
   return wrap;
@@ -209,15 +247,17 @@ function watchLayout() {
   const bar = document.getElementById("bulkbar");
   const sync = () => {
     root.style.setProperty("--stick-top", `${stickTop()}px`);
-    fitDetail();
   };
   new ResizeObserver(sync).observe(bar);
+  // 창 너비가 바뀌면 본문 줄바꿈이 달라지므로 iframe 높이를 다시 잼
+  let width = innerWidth;
   let frame = 0;
-  const later = () => {
-    if (!frame) frame = requestAnimationFrame(() => ((frame = 0), fitDetail()));
-  };
-  addEventListener("scroll", later, { passive: true });
-  addEventListener("resize", sync);
+  addEventListener("resize", () => {
+    sync();
+    if (innerWidth === width || frame) return;
+    width = innerWidth;
+    frame = requestAnimationFrame(() => ((frame = 0), fitFrames(), narrowView() && (document.getElementById("detail").style.marginTop = "")));
+  });
   sync();
 }
 
@@ -1060,21 +1100,21 @@ function closeDetail() {
   list.openId = undefined;
   const box = document.getElementById("detail");
   box.hidden = true;
-  box.classList.remove("has-frame");
-  box.style.height = "";
+  box.style.marginTop = "";
   for (const r of document.querySelectorAll("#results li.opened")) r.classList.remove("opened");
 }
 
 async function openMessage(id, { quiet = false } = {}) {
   list.openId = id;
+  if (!quiet) list.openedAt = Date.now();
   for (const r of document.querySelectorAll("#results li.msg")) r.classList.toggle("opened", r.dataset.id === id);
   const box = document.getElementById("detail");
   box.hidden = false;
   if (!quiet) put(box, el("p", { class: "muted" }, "불러오는 중…"));
   // 좁은 화면에서는 본문이 목록 아래에 있으므로 그 위치로 (선택 막대 밑, html scroll-padding-top)
-  const bringIntoView = () => !quiet && matchMedia("(max-width: 1100px)").matches && box.scrollIntoView({ block: "start" });
+  const bringIntoView = () => !quiet && narrowView() && box.scrollIntoView({ block: "start" });
+  if (!quiet) placeDetail(); // 넓은 화면: 지금 보이는 곳 맨 위에 제목부터
   bringIntoView();
-  fitDetail();
   try {
     const m = await api(`/api/message?id=${encodeURIComponent(id)}`);
     if (list.openId !== id) return;
@@ -1104,11 +1144,7 @@ async function openMessage(id, { quiet = false } = {}) {
       m.attachments?.length ? el("div", { class: "muted" }, `첨부: ${m.attachments.map((a) => `${a.filename} (${fmtBytes(a.size)})`).join(", ")}`) : null,
       bodyView(m, box),
     );
-    if (!quiet) {
-      box.scrollTop = 0; // 새 메일은 제목부터
-      bringIntoView(); // 불러오기 전에는 본문이 짧아 끝까지 못 내려갔을 수 있음
-    }
-    fitDetail();
+    if (!quiet) bringIntoView(); // 불러오기 전에는 본문이 짧아 끝까지 못 내려갔을 수 있음
   } catch (e) {
     put(box, el("p", { class: "warn" }, `본문을 불러오지 못했습니다. ${e.message} 목록에서 다시 눌러 보세요.`));
   }

@@ -4,7 +4,7 @@
  * 안전 설계 (겹겹이):
  * 1. 여기서 허용 목록(태그·속성)에 있는 것만 새로 써서 내보냅니다. 나머지는 버리거나(script, iframe, form 입력 등)
  *    껍데기만 벗깁니다(모르는 태그). on* 속성, javascript:/data: 링크, 상대 주소는 남지 않습니다.
- * 2. 결과는 /api/message-frame이 별도 문서로 주고, 웹 UI는 sandbox iframe(스크립트·같은 출처 권한 없음)에 넣습니다.
+ * 2. 결과는 /api/message-frame이 별도 문서로 주고, 웹 UI는 sandbox iframe(스크립트 권한 없음, 높이를 재려고 같은 출처만 허용)에 넣습니다.
  *    그 응답의 CSP가 스크립트·외부 연결을 다시 막습니다 (img-src는 "이미지 보기"를 눌렀을 때만 https:/http: 허용).
  * 3. 외부(원격) 이미지는 기본으로 뺍니다 (열어 봤는지 알리는 추적 픽셀 방지). 본문에 박힌 cid 이미지는 data: URL로 바꿔 바로 보여 줍니다.
  * 4. 링크는 새 탭(noopener noreferrer nofollow), 마우스를 올리면 실제 주소, 보이는 주소와 실제 도메인이 다르면 경고를 붙입니다.
@@ -256,6 +256,7 @@ export function mailFrameCsp(allowRemoteImages: boolean): string {
     "base-uri 'none'",
     "form-action 'none'",
     "frame-ancestors 'self'",
-    "sandbox allow-popups allow-popups-to-escape-sandbox",
+    // allow-same-origin: 웹 UI가 문서 높이를 읽어 iframe을 내용 높이로 늘리기 위해 (스크립트는 allow-scripts가 없고 default-src 'none'이라 못 돎)
+    "sandbox allow-same-origin allow-popups allow-popups-to-escape-sandbox",
   ].join("; ");
 }

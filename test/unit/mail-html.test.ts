@@ -88,7 +88,8 @@ describe("sanitizeMailHtml", () => {
     expect(mailFrameCsp(false)).toContain("default-src 'none'");
     expect(mailFrameCsp(false)).toContain("img-src data:;");
     expect(mailFrameCsp(false)).not.toMatch(/script-src|https:/);
-    expect(mailFrameCsp(false)).toContain("sandbox allow-popups allow-popups-to-escape-sandbox");
+    expect(mailFrameCsp(false)).toContain("sandbox allow-same-origin allow-popups allow-popups-to-escape-sandbox");
+    expect(mailFrameCsp(true)).not.toMatch(/allow-scripts|allow-forms|allow-top-navigation/);
     expect(mailFrameCsp(true)).toContain("img-src data: https: http:");
     const doc = mailFrameDocument({ html: "<p>x</p>", warnClass: "mfw-1" });
     expect(doc).toContain('<meta name="referrer" content="no-referrer">');
