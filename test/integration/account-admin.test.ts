@@ -258,4 +258,36 @@ describe("다른 프로세스의 저장소 변경 (stdio MCP)", () => {
     expect((await call("/api/accounts/update", { id: "naver1", alias: "옮긴 네이버" })).status).toBe(200);
     expect(JSON.stringify([...texts, ...logs, readFileSync(store.path, "utf8")])).not.toContain("env-secret-1");
   });
+
+  it("회귀: accounts.json에 설정이 있는 계정을 옮긴 뒤 끄면 오류 없이 꺼지고, 그 상태로 다시 시작해도 됨", async () => {
+    // 전에는 끈 계정이 목록에서 빠지면서 accounts.json의 naver1 설정이 "없는 계정 ID" 오류가 되어
+    // 반영이 실패하고(화면 오류), 저장소에는 꺼짐이 남아 다음 시작도 막혔습니다.
+    writeFileSync(join(root, "config", "accounts.json"), JSON.stringify({ naver1: { alias: "개인 네이버", trashFolder: "휴지통" } }));
+    await app.reload();
+    expect((await call("/api/accounts/migrate", { id: "naver1" })).status).toBe(200);
+    const off = await call("/api/accounts/update", { id: "naver1", disabled: true });
+    expect(off.status).toBe(200);
+    expect(off.body.account).toMatchObject({ id: "naver1", disabled: true, active: false });
+    expect(ids()).toEqual([]);
+    const again = await createApp({ source: new FileConfigSource({ rootDir: root, store }), accountStore: store, cachePath: false, auditPath: false });
+    expect(again.service.listAccounts()).toEqual([]);
+    await again.close();
+    expect((await call("/api/accounts/update", { id: "naver1", disabled: false })).body.account.active).toBe(true);
+    expect(app.service.listAccounts()[0]).toMatchObject({ id: "naver1", alias: "개인 네이버" });
+    // 지워도 시작이 막히지 않음 (.env 줄이 남아 있으므로 .env 계정으로 돌아감)
+    expect((await call("/api/accounts/remove", { id: "naver1", confirm: "naver1" })).status).toBe(200);
+    expect(app.service.listAccounts().map((a) => [a.id, a.alias])).toEqual([["naver1", "개인 네이버"]]);
+  });
+
+  it("바꾼 뒤 반영이 실패하면 저장소를 되돌리고 오류를 알림", async () => {
+    await app.accounts.add(newAccount());
+    const before = readFileSync(store.path, "utf8");
+    const m = new AccountManager(store, {
+      runtime: { configs: () => [], reload: async () => { throw new Error("다시 읽기 실패(시험)"); }, jobsRunning: () => false, event: () => undefined },
+    });
+    await expect(m.update("mail1", { alias: "바뀌면 안 됨" })).rejects.toThrow("반영하지 못해 되돌렸습니다: 다시 읽기 실패(시험)");
+    expect(readFileSync(store.path, "utf8")).toBe(before);
+    await expect(m.remove("mail1")).rejects.toThrow("되돌렸습니다");
+    expect(store.get("mail1")).toBeDefined();
+  });
 });

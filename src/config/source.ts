@@ -26,6 +26,8 @@ export interface StoredAccountsSource {
   version(): number;
   /** .env에서 옮겨 온 계정 ID (꺼진 것 포함). 이 ID의 .env 줄은 무시합니다 */
   fromEnvIds?(): string[];
+  /** 저장소가 아는 ID 전부 (꺼진 계정, 지운 계정 포함). accounts.json에 이 ID의 설정이 있어도 오류로 보지 않습니다 */
+  knownIds?(): string[];
 }
 
 export interface FileConfigSourceOptions {
@@ -98,7 +100,9 @@ export class FileConfigSource implements ConfigSource {
     const accounts = [...merged, ...storeById.values()];
     if (!existsSync(this.accountsPath)) return accounts;
     const settings = parseAccountSettings(readFileSync(this.accountsPath, "utf8"), this.accountsPath);
-    return applyAccountSettings(accounts, settings, this.accountsPath);
+    // 꺼 두었거나 지운 저장소 계정의 설정 줄은 오류가 아니라 그냥 쓰지 않습니다 (끄기·삭제 때문에 시작이 막히지 않게)
+    const inactive = new Set([...(this.store?.knownIds?.() ?? []), ...moved].filter((id) => !accounts.some((a) => a.id === id)));
+    return applyAccountSettings(accounts, settings, this.accountsPath, inactive);
   }
 
   version(): number {

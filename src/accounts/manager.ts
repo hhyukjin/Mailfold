@@ -196,9 +196,8 @@ export class AccountManager {
         ...(x.allowPrivateHost ? { allowPrivateHost: true } : {}),
         ...(check.capabilities ? { capabilities: { checkedAt: this.nowIso(), list: check.capabilities } } : {}),
       };
-      const saved = await store.add(account);
+      const saved = await this.applyChange(store, () => store.add(account));
       this.event({ account: x.id, action: "add" });
-      await this.opts.runtime?.reload();
       return { account: { ...publicStored(saved), active: this.isRunning(x.id) }, check };
     });
   }
@@ -241,10 +240,9 @@ export class AccountManager {
         ...(check?.capabilities ? { capabilities: { checkedAt: this.nowIso(), list: check.capabilities } } : {}),
       };
       // undefined 값은 "지움"이므로 저장 형식에서 빼 줍니다
-      const saved = await store.update(id, stripUndefined(patch, prev));
+      const saved = await this.applyChange(store, () => store.update(id, stripUndefined(patch, prev)));
       const action = fields.length === 1 && x.disabled !== undefined ? (x.disabled ? "disable" : "enable") : "update";
       this.event({ account: id, action, ...(action === "update" ? { fields } : {}) });
-      await this.opts.runtime?.reload();
       return { account: { ...publicStored(saved), active: this.isRunning(id) }, ...(check ? { check } : {}) };
     });
   }
@@ -258,9 +256,8 @@ export class AccountManager {
       const store = this.requireStore();
       this.requireStored(id);
       this.refuseWhileJobs();
-      store.remove(id);
+      await this.applyChange(store, async () => store.remove(id), { purge: [id] });
       this.event({ account: id, action: "remove" });
-      await this.opts.runtime?.reload({ purge: [id] });
       return { removed: id };
     });
   }
@@ -279,7 +276,7 @@ export class AccountManager {
       this.refuseWhileJobs();
       const preset = presetById(cfg.provider);
       const profile = cfg.profile ?? (cfg.strategy === "gmail" ? "gmail" : cfg.provider === "naver" ? "naver" : "generic");
-      const saved = await store.add({
+      const saved = await this.applyChange(store, () => store.add({
         id,
         preset: preset ? preset.id : "custom",
         profile,
@@ -294,14 +291,30 @@ export class AccountManager {
         ...(cfg.trashFolder ? { folders: { trash: cfg.trashFolder } } : {}),
         ...(cfg.limits ? { limits: cfg.limits } : {}),
         fromEnv: true,
-      });
+      }));
       this.event({ account: id, action: "migrate" });
-      await this.opts.runtime?.reload();
       return { account: { ...publicStored(saved), active: this.isRunning(id) }, removeFromEnv: envKeysOf(id) };
     });
   }
 
   // ───────────── 내부 ─────────────
+
+  /**
+   * 저장소를 바꾸고 실행 중인 계정에 반영합니다. 반영(다시 읽기)이 실패하면 저장소를 바꾸기 전으로 되돌려,
+   * 화면과 실제 상태가 어긋나거나 다음 시작이 막히지 않게 합니다.
+   */
+  private async applyChange<T>(store: AccountStore, change: () => Promise<T>, reloadOpts?: { purge?: string[] }): Promise<T> {
+    const before = store.snapshot();
+    const result = await change();
+    try {
+      await this.opts.runtime?.reload(reloadOpts);
+    } catch (e) {
+      store.restore(before);
+      await this.opts.runtime?.reload().catch(() => undefined);
+      throw validationError(`바꾼 내용을 반영하지 못해 되돌렸습니다: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    return result;
+  }
 
   private runCheck(cfg: AccountConfig, allowPrivateHost: boolean) {
     const check = this.opts.check ?? checkAccount;

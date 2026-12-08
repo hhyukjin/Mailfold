@@ -232,12 +232,14 @@ export function applyAccountSettings(
   accounts: AccountConfig[],
   settings: AccountSettings,
   source = "config/accounts.json",
+  /** 지금은 쓰지 않는(꺼졌거나 지운) 저장소 계정 ID: 이 ID의 설정은 오류 없이 건너뜀 */
+  inactiveIds: ReadonlySet<string> = new Set(),
 ): AccountConfig[] {
   const errors: string[] = [];
   const byId = new Map(accounts.map((a) => [a.id, a]));
 
   for (const id of Object.keys(settings)) {
-    if (!byId.has(id)) {
+    if (!byId.has(id) && !inactiveIds.has(id)) {
       errors.push(
         `"${id}": .env에 없는 계정 ID입니다 (있는 계정: ${accounts.map((a) => a.id).join(", ") || "없음"}). ` +
           `ID는 소문자로 적습니다 (예: GMAIL1_EMAIL → gmail1).`,

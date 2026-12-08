@@ -12,7 +12,7 @@
  */
 import { spawn } from "node:child_process";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { z } from "zod";
 import type { AccountConfig } from "../config/accounts.js";
@@ -261,6 +261,28 @@ export class AccountStore {
   /** 저장된 계정 (비밀번호는 암호문 그대로) */
   list(): StoredAccount[] {
     return this.load()?.accounts ?? [];
+  }
+
+  knownIds(): string[] {
+    const f = this.load();
+    return f ? [...f.accounts.map((a) => a.id), ...f.removedIds] : [];
+  }
+
+  /** 파일 그대로 (바꾼 뒤 반영에 실패하면 되돌릴 때 씀). 없으면 undefined */
+  snapshot(): string | undefined {
+    return this.exists() ? readFileSync(this.path, "utf8") : undefined;
+  }
+
+  /** snapshot()으로 받은 내용으로 되돌림 (undefined면 파일을 지움) */
+  restore(raw: string | undefined): void {
+    if (raw === undefined) {
+      if (this.exists()) unlinkSync(this.path);
+      return;
+    }
+    mkdirSync(dirname(this.path), { recursive: true });
+    const tmp = `${this.path}.tmp-${process.pid}`;
+    writeFileSync(tmp, raw, { mode: 0o600 });
+    renameSync(tmp, this.path);
   }
 
   fromEnvIds(): string[] {
