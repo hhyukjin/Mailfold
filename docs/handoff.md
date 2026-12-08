@@ -173,6 +173,14 @@
 - 스크린샷: docs/ui-review/accounts/ (commit 안 함). 가짜 서버 스크립트는 scratchpad에만 두었음.
 - 실제 계정으로 확인할 것(소유자가 직접): 도구 > 계정 관리에서 계정 하나 추가 → 키체인 "Mailfold" 항목이 생기는지, 허용 창이 뜨는지.
 
+## 소유자 요청 처리 (2026-12-08~09)
+- "저장소로 옮기기" 뒤 "끄기" 오류: `config/accounts.json 오류: "naver2": .env에 없는 계정 ID입니다 (있는 계정: …)`.
+  원인: 끈 저장소 계정은 실행 목록에서 빠지는데 accounts.json의 그 ID 설정이 "없는 ID" 검증에 걸림 + 저장소엔 이미 disabled가 적혀 다음 시작도 막힘.
+  고침(f82a7af): 저장소가 아는 ID(꺼짐·지움·옮김)의 설정 줄은 건너뜀, 반영 실패 시 저장소 되돌림. 다른 프로세스의 같은 오류 로그는 한 번만.
+  소유자 PC: accounts.json의 naver2 줄은 소유자가 쓴 것(Mailfold는 이 파일을 쓰지 않음)이라 그대로 둠. 새 코드로 다시 시작하면 꺼진 상태로 뜨고 화면에서 켜면 됨.
+- 지운 ID 다시 쓰기: 같은 이메일로 다시 추가할 때만 허용(design-accounts §9.5). 다른 이메일은 계속 거부.
+- 동기화: 자동은 HTTP server 5분마다(stdio는 시작 때만). 사이드바 "지금 동기화" 버튼 + `POST /api/cache-sync` 추가. `MailService.syncAll()`이 자동·수동 모두의 중복을 막음.
+
 ## 다음에 할 일 후보
 - 원격 쓰기 구현 (architecture §12.1 순서): scope별 tool 등록 → consent scope 선택 → apply_plan OTP → 원격 웹 UI 세션 → 5단계 발송.
 - 네이버 실제 정리: Mailfold-정리 폴더로 move하는 흐름을 지정 테스트 메일로 확인 (표시 제한 확인 포함).
