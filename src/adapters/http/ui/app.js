@@ -126,9 +126,83 @@ function stickTop() {
 }
 function fitDetail() {
   const box = document.getElementById("detail");
-  if (box.hidden || matchMedia("(max-width: 1100px)").matches) return void (box.style.maxHeight = "");
+  if (box.hidden || matchMedia("(max-width: 1100px)").matches) return void (box.style.maxHeight = box.style.height = "");
   const top = Math.max(box.getBoundingClientRect().top, stickTop());
   box.style.maxHeight = `${Math.max(160, Math.floor(innerHeight - top - 12))}px`;
+  // 원본 모양(iframe)은 본문 창 안을 채우고 iframe이 스스로 스크롤합니다
+  box.style.height = box.classList.contains("has-frame") ? box.style.maxHeight : "";
+}
+
+// ───────────── 본문: 원본 모양(격리된 iframe) | 글자만 ─────────────
+
+/**
+ * HTML 메일은 서버가 정리한 문서(/api/message-frame)를 sandbox iframe으로 보여 줍니다.
+ * sandbox에 allow-scripts·allow-same-origin이 없어 메일 안의 무엇도 스크립트를 돌리거나 이 화면에 손댈 수 없고,
+ * 링크는 새 탭으로만 열립니다. 원격 이미지는 기본으로 막고, 누르면 이 메일에서만 보여 줍니다.
+ */
+function bodyView(m, box) {
+  const wrap = el("div", { class: "mail-body" });
+  let mode = m.htmlInfo ? "html" : "text";
+  let images = false;
+  const render = () => {
+    box.classList.toggle("has-frame", mode === "html");
+    const info = m.htmlInfo;
+    const tools = info
+      ? el(
+          "div",
+          { class: "body-tools" },
+          el(
+            "div",
+            { class: "seg", role: "group", "aria-label": "본문 보기 방식" },
+            el("button", { type: "button", class: "secondary", "aria-pressed": String(mode === "html"), onclick: () => ((mode = "html"), render()) }, "원본 모양"),
+            el("button", { type: "button", class: "secondary", "aria-pressed": String(mode === "text"), onclick: () => ((mode = "text"), render()) }, "글자만"),
+          ),
+          mode === "html" && info.remoteImages > 0 && !images
+            ? el(
+                "div",
+                { class: "img-bar", role: "status" },
+                el("span", {}, `외부 이미지 ${fmtNum(info.remoteImages)}개를 막았습니다. 열면 보낸 쪽이 읽은 사실을 알 수 있습니다.`),
+                el("button", { type: "button", class: "secondary", onclick: () => ((images = true), render()) }, "이 메일의 이미지 보기"),
+              )
+            : null,
+          mode === "html" && info.warnedLinks > 0 ? el("div", { class: "link-warn" }, `⚠ 보이는 주소와 실제 주소가 다른 링크 ${fmtNum(info.warnedLinks)}개에 표시를 했습니다. 누르기 전에 확인하세요.`) : null,
+          mode === "html" && info.truncated ? el("div", { class: "muted" }, "본문이 너무 커서 앞부분만 보여 줍니다.") : null,
+        )
+      : null;
+    const content =
+      mode === "html"
+        ? el("iframe", {
+            class: "mail-frame",
+            title: `메일 본문: ${m.subject || "(제목 없음)"}`,
+            sandbox: "allow-popups allow-popups-to-escape-sandbox",
+            referrerpolicy: "no-referrer",
+            src: `/api/message-frame?id=${encodeURIComponent(m.id)}&images=${images ? 1 : 0}`,
+          })
+        : el("pre", { class: "mail-text" }, m.text ? linkify(m.text) : "(본문 없음)");
+    put(wrap, tools, content, mode === "text" && m.truncated ? el("div", { class: "muted" }, "본문이 길어 앞부분만 보여 줍니다.") : null);
+    fitDetail();
+  };
+  render();
+  return wrap;
+}
+
+/** 글자 본문의 http(s)·mailto 주소를 눌리는 링크로 (새 탭, 주소는 마우스를 올리면 보임). 그 밖의 글자는 그대로 글자. */
+const URL_IN_TEXT = /(?:https?:\/\/|mailto:)[^\s<>"'\u3000]+/gi;
+function linkify(text) {
+  const out = [];
+  let last = 0;
+  for (const match of text.matchAll(URL_IN_TEXT)) {
+    let url = match[0];
+    const trail = /[.,;:!?)\]}>'"」』]+$/.exec(url);
+    if (trail) url = url.slice(0, -trail[0].length);
+    // 주소 안에서 연 괄호는 닫는 괄호까지 주소로 (예: .../a_(b))
+    while (url.length < match[0].length && match[0][url.length] === ")" && (url.match(/\(/g)?.length ?? 0) > (url.match(/\)/g)?.length ?? 0)) url += ")";
+    if (!url.includes(":") || /^[a-z]+:\/*$/i.test(url)) continue;
+    out.push(text.slice(last, match.index), el("a", { href: url, target: "_blank", rel: "noopener noreferrer nofollow", title: url }, url));
+    last = match.index + url.length;
+  }
+  out.push(text.slice(last));
+  return out.filter((x) => x !== "");
 }
 function watchLayout() {
   const root = document.documentElement;
@@ -927,7 +1001,10 @@ async function keyAction(kind) {
 
 function closeDetail() {
   list.openId = undefined;
-  document.getElementById("detail").hidden = true;
+  const box = document.getElementById("detail");
+  box.hidden = true;
+  box.classList.remove("has-frame");
+  box.style.height = "";
   for (const r of document.querySelectorAll("#results li.opened")) r.classList.remove("opened");
 }
 
@@ -968,8 +1045,7 @@ async function openMessage(id, { quiet = false } = {}) {
             ],
       ),
       m.attachments?.length ? el("div", { class: "muted" }, `첨부: ${m.attachments.map((a) => `${a.filename} (${fmtBytes(a.size)})`).join(", ")}`) : null,
-      el("pre", {}, m.text || "(본문 없음)"),
-      m.truncated ? el("div", { class: "muted" }, "본문이 길어 앞부분만 보여 줍니다.") : null,
+      bodyView(m, box),
     );
     if (!quiet) {
       box.scrollTop = 0; // 새 메일은 제목부터

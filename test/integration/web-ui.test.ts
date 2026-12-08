@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createHttpServer } from "../../src/adapters/http/server.js";
 import { BulkService } from "../../src/core/bulk.js";
 import { MailService } from "../../src/core/mail-service.js";
+import { parseMessageSource } from "../../src/providers/imap-provider.js";
 import { account, makeMessages, MemoryProvider } from "../support/memory-provider.js";
 
 let server: Server | undefined;
@@ -179,6 +180,87 @@ describe("웹 UI (로컬 모드)", () => {
     expect(html).toMatch(/<button id="side-collapse"[^>]*aria-label="사이드바 접기"/);
     expect(html).not.toContain("side-collapse-text");
     expect(html).not.toMatch(/>접기</);
+  });
+
+  it("본문 원본 모양: /api/message는 htmlInfo만, /api/message-frame은 정리된 문서 + 엄격한 CSP, MCP 본문은 글자 그대로", async () => {
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+    const source = [
+      "From: News <news@shop.example.com>",
+      "To: me@naver.com",
+      "Subject: =?UTF-8?B?7Iug7J6l?=",
+      "MIME-Version: 1.0",
+      'Content-Type: multipart/related; boundary="b1"',
+      "",
+      "--b1",
+      'Content-Type: multipart/alternative; boundary="b2"',
+      "",
+      "--b2",
+      "Content-Type: text/plain; charset=utf-8",
+      "",
+      "글자판 https://shop.example.com",
+      "--b2",
+      "Content-Type: text/html; charset=utf-8",
+      "",
+      '<p onclick="x()">안녕<script>alert(1)</script></p><img src="https://t.example.com/o.gif"><img src="cid:logo@x"><a href="https://evil.example.net">https://www.naver.com</a>',
+      "--b2--",
+      "--b1",
+      "Content-Type: image/png",
+      "Content-Transfer-Encoding: base64",
+      "Content-ID: <logo@x>",
+      'Content-Disposition: inline; filename="logo.png"',
+      "",
+      png,
+      "--b1--",
+      "",
+    ].join("\r\n");
+    const p = new MemoryProvider(account("naver1", "imap"), { INBOX: { role: "inbox", messages: [{ uid: 1, date: "2026-12-01T00:00:00.000Z", from: "news@shop.example.com", subject: "소식", source }] } });
+    const service = new MailService([p]);
+    server = createHttpServer(service, { bulk: new BulkService(service) });
+    await new Promise<void>((r) => server!.listen(0, "127.0.0.1", () => r()));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const id = (await service.search({ folders: ["INBOX"] }, { limit: 1 })).items[0]!.id;
+
+    const m = await (await fetch(`${base}/api/message?id=${encodeURIComponent(id)}`)).json();
+    expect(m.text).toBe("글자판 https://shop.example.com");
+    expect(m).not.toHaveProperty("html");
+    expect(m).not.toHaveProperty("inlineImages");
+    expect(m.htmlInfo).toEqual({ remoteImages: 1, inlineImages: 1, links: 1, warnedLinks: 1, truncated: false });
+
+    const frame = await fetch(`${base}/api/message-frame?id=${encodeURIComponent(id)}`);
+    expect(frame.headers.get("content-type")).toContain("text/html");
+    expect(frame.headers.get("content-security-policy")).toContain("default-src 'none'");
+    expect(frame.headers.get("content-security-policy")).toContain("img-src data:;");
+    expect(frame.headers.get("content-security-policy")).toContain("sandbox");
+    expect(frame.headers.get("referrer-policy")).toBe("no-referrer");
+    const doc = await frame.text();
+    expect(doc).not.toMatch(/<script|onclick|alert|t\.example\.com/);
+    expect(doc).toContain(`src="data:image/png;base64,${png}"`);
+    expect(doc).toContain("⚠ 실제 주소: evil.example.net");
+    const withImages = await fetch(`${base}/api/message-frame?id=${encodeURIComponent(id)}&images=1`);
+    expect(withImages.headers.get("content-security-policy")).toContain("img-src data: https: http:");
+    expect(await withImages.text()).toContain('src="https://t.example.com/o.gif" referrerpolicy="no-referrer"');
+
+    // MCP가 쓰는 getMessage(withHtml 없이)는 예전과 같은 모양
+    const plain = await service.getMessage(id, { maxChars: 4000 });
+    expect(plain).not.toHaveProperty("html");
+    expect(plain).not.toHaveProperty("inlineImages");
+    expect(plain.text).toBe("글자판 https://shop.example.com");
+    expect(plain.attachments).toEqual([{ filename: "logo.png", size: expect.any(Number), contentType: "image/png" }]);
+
+    const js = await (await fetch(`${base}/ui/app.js`)).text();
+    expect(js).toContain('sandbox: "allow-popups allow-popups-to-escape-sandbox"');
+    expect(js).not.toMatch(/sandbox: "[^"]*allow-(scripts|same-origin)/);
+  });
+
+  it("한국어 문자 집합(EUC-KR, ks_c_5601-1987) 메일도 제목·본문이 깨지지 않는다", async () => {
+    const iconv = (await import("iconv-lite")).default;
+    for (const cs of ["euc-kr", "ks_c_5601-1987"]) {
+      const body = iconv.encode("<p>똠방각하 뷁 안녕하세요</p>", "cp949");
+      const source = Buffer.concat([Buffer.from(`From: a@b.c\r\nSubject: =?${cs}?B?${iconv.encode("한글 제목", "cp949").toString("base64")}?=\r\nMIME-Version: 1.0\r\nContent-Type: text/html; charset=${cs}\r\nContent-Transfer-Encoding: base64\r\n\r\n`), Buffer.from(body.toString("base64"))]);
+      const d = await parseMessageSource(source, { maxChars: 1000, withHtml: true });
+      expect(d.text, cs).toBe("똠방각하 뷁 안녕하세요");
+      expect(d.html, cs).toContain("똠방각하 뷁 안녕하세요");
+    }
   });
 
   it("쪽 넘김: cursor로 쪽마다 읽은 것 = 한 번에 읽은 것, 먼 쪽은 큰 걸음으로 건너뛰어도 같다", async () => {
