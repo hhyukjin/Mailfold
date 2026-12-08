@@ -158,4 +158,15 @@ describe("FileConfigSource + 계정 저장소", () => {
     await store.add(daum("naver1"));
     await expect(new FileConfigSource({ rootDir: root, store }).loadAccounts()).rejects.toThrow("함께 있습니다: naver1");
   });
+
+  it(".env에서 옮긴 계정(fromEnv)은 .env 줄이 남아도 저장소 쪽을 같은 자리에 쓰고, 꺼 두면 .env 쪽이 되살아나지 않음", async () => {
+    writeFileSync(join(root, ".env"), "GMAIL1_EMAIL=me@gmail.com\nGMAIL1_PASSWORD=p\nNAVER1_EMAIL=me@naver.com\nNAVER1_PASSWORD=p\n");
+    const store = new AccountStore(join(dir, "accounts.json"), sources());
+    await store.add({ ...daum("gmail1"), preset: "gmail", profile: "gmail", fromEnv: true });
+    const src = new FileConfigSource({ rootDir: root, store });
+    expect((await src.loadAccounts()).map((a) => [a.id, a.origin])).toEqual([["gmail1", "store"], ["naver1", "env"]]);
+    expect(src.shadowedEnvIds()).toEqual(["gmail1"]);
+    await store.update("gmail1", { disabled: true });
+    expect((await src.loadAccounts()).map((a) => a.id)).toEqual(["naver1"]);
+  });
 });

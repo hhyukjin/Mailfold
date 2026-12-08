@@ -2,7 +2,7 @@
  * 웹 UI 계정 관리 API + 재시작 없이 반영 (accounts/manager.ts, app.reload, docs/design-accounts.md §4·§7).
  * 가짜 IMAP/SMTP 서버, 임시 폴더의 저장소·키 파일·cache·기록만 씁니다. 실제 계정·키체인·data/는 쓰지 않습니다.
  */
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -42,7 +42,11 @@ beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), "mailfold-admin-"));
   mkdirSync(join(root, "config"));
   mkdirSync(join(root, "data"));
-  copyFileSync("config/providers.json", join(root, "config", "providers.json"));
+  // .env 계정도 가짜 서버를 가리키게 합니다 (실제 메일 서버에는 접속하지 않음)
+  writeFileSync(
+    join(root, "config", "providers.json"),
+    JSON.stringify({ naver: { label: "네이버", strategy: "imap", imap: { host: "127.0.0.1", port: imap.port, secure: true }, smtp: { host: "127.0.0.1", port: smtp.port, secure: true }, login: "localpart" } }),
+  );
   // .env 계정 (파일 설정). 이 테스트에서는 접속하지 않습니다.
   writeFileSync(join(root, ".env"), "NAVER1_EMAIL=me@naver.com\nNAVER1_PASSWORD=env-secret-1\n");
   store = new AccountStore(join(root, "data", "accounts.json"), { env: new EnvKeySource({}), file: new FileKeySource(join(root, "data", "master.key")) });
@@ -231,5 +235,27 @@ describe("다른 프로세스의 저장소 변경 (stdio MCP)", () => {
     } finally {
       stop();
     }
+  });
+
+  it("저장소로 옮기기: 같은 ID로 옮겨 .env 줄이 남아도 저장소 쪽을 쓰고, 지울 키 이름만 알려 줌 (.env는 그대로)", async () => {
+    const envBefore = readFileSync(join(root, ".env"), "utf8");
+    const r = await call("/api/accounts/migrate", { id: "naver1" });
+    expect(r.status).toBe(200);
+    expect(r.body.removeFromEnv).toEqual(["NAVER1_EMAIL", "NAVER1_PASSWORD", "NAVER1_LOGIN"]);
+    expect(r.body.account).toMatchObject({ id: "naver1", origin: "store", fromEnv: true, preset: "naver", profile: "naver" });
+    expect(readFileSync(join(root, ".env"), "utf8")).toBe(envBefore);
+    expect(ids()).toEqual(["naver1"]);
+    expect((await store.configOf("naver1")).password).toBe("env-secret-1");
+    const list = (await call("/api/accounts/manage")).body.accounts;
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ id: "naver1", origin: "store", envLinesLeft: ["NAVER1_EMAIL", "NAVER1_PASSWORD", "NAVER1_LOGIN"] });
+    expect((await call("/api/accounts/migrate", { id: "naver1" })).status).toBe(400);
+
+    // .env 줄을 지우면 안내가 사라지고, 화면에서 고칠 수 있음
+    writeFileSync(join(root, ".env"), "");
+    await app.reload();
+    expect((await call("/api/accounts/manage")).body.accounts[0].envLinesLeft).toBeUndefined();
+    expect((await call("/api/accounts/update", { id: "naver1", alias: "옮긴 네이버" })).status).toBe(200);
+    expect(JSON.stringify([...texts, ...logs, readFileSync(store.path, "utf8")])).not.toContain("env-secret-1");
   });
 });

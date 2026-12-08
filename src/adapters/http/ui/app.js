@@ -1555,7 +1555,10 @@ function renderAccountsAdmin() {
 function accountCard(a) {
   const env = a.origin === "env";
   const actions = env
-    ? [el("p", { class: "muted acct-note" }, "파일 설정 계정은 여기서 바꾸지 않습니다. .env를 고친 뒤 Mailfold를 다시 시작하세요.")]
+    ? [
+        el("p", { class: "muted acct-note" }, "파일 설정 계정은 여기서 바꾸지 않습니다."),
+        admin.store?.available ? el("button", { type: "button", class: "secondary", onclick: () => migrateAccount(a) }, "저장소로 옮기기") : null,
+      ]
     : [
         el("button", { type: "button", class: "secondary", onclick: () => openAccountEdit(a) }, "수정"),
         el("button", { type: "button", class: "secondary", "aria-pressed": a.disabled ? "false" : "true", onclick: (e) => guard(e.currentTarget, () => toggleAccount(a)) }, a.disabled ? "켜기" : "끄기"),
@@ -1572,11 +1575,12 @@ function accountCard(a) {
       el(
         "div",
         { class: "acct-badges" },
-        el("span", { class: "badge" }, env ? "파일 설정 (.env)" : "화면에서 추가"),
+        el("span", { class: "badge" }, env ? "파일 설정 (.env)" : a.fromEnv ? ".env에서 옮김" : "화면에서 추가"),
         !env && a.disabled ? el("span", { class: "badge off" }, "꺼짐: 메일 목록·검색에서 빠짐") : null,
         a.allowPrivateHost ? el("span", { class: "badge" }, "내부망 서버 허용") : null,
         a.folders?.trash ? el("span", { class: "badge" }, `휴지통: ${a.folders.trash}`) : null,
       ),
+      a.envLinesLeft ? el("p", { class: "warn acct-env-left" }, `.env에 이 계정 줄이 남아 있습니다(지금은 저장소 쪽을 씁니다). 정리하려면 .env에서 ${a.envLinesLeft.join(", ")} 줄을 지우세요 (${a.envLinesLeft[2]}는 있을 때만).`) : null,
     ),
     el("div", { class: "acct-card-actions" }, actions),
   );
@@ -1609,6 +1613,24 @@ async function removeAccount(a) {
   await guard(null, async () => {
     await api("/api/accounts/remove", { id: a.id, confirm: a.id });
     toast(`${a.id} 계정을 지웠습니다.`);
+    await refreshAccountsEverywhere();
+  });
+}
+
+async function migrateAccount(a) {
+  const yes = await confirmDialog(
+    [
+      `${accountName(a.id)} (${a.email}) 계정을 계정 저장소로 옮길까요?`,
+      "같은 ID·설정·비밀번호를 이 PC의 암호화 저장소에 넣습니다. ID가 그대로라 메일 목록·작업 기록이 이어지고, 옮긴 뒤에는 화면에서 수정·끄기·삭제할 수 있습니다.",
+      ".env 파일은 고치지 않습니다. 옮긴 뒤 지울 줄을 알려 드리며, 그 줄이 남아 있어도 저장소 쪽을 씁니다.",
+    ],
+    "저장소로 옮기기",
+    false,
+  );
+  if (!yes) return;
+  await guard(null, async () => {
+    const r = await api("/api/accounts/migrate", { id: a.id });
+    toast(`${a.id} 계정을 저장소로 옮겼습니다. .env에서 ${r.removeFromEnv.join(", ")} 줄을 지워 주세요(${r.removeFromEnv[2]}는 있을 때만).`, { sticky: true });
     await refreshAccountsEverywhere();
   });
 }

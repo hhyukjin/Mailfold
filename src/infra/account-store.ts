@@ -263,6 +263,12 @@ export class AccountStore {
     return this.load()?.accounts ?? [];
   }
 
+  fromEnvIds(): string[] {
+    return this.list()
+      .filter((a) => a.fromEnv)
+      .map((a) => a.id);
+  }
+
   removedIds(): string[] {
     return this.load()?.removedIds ?? [];
   }

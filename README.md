@@ -80,6 +80,7 @@ npm run mcp:http          # 그다음 브라우저에서 http://127.0.0.1:8787/u
   - 암호화 없는 연결은 받지 않습니다(SSL/TLS 또는 STARTTLS). 이 PC·내부망(사설 IP) 메일 서버는 기본으로 막고, 계정마다 "내부망 서버 허용"을 켜야 연결합니다.
   - 비밀번호는 `data/accounts.json`에 계정마다 AES-256-GCM으로 암호화해 둡니다. 마스터 키는 Mac 키체인(항목 "Mailfold", **처음 저장할 때 한 번 만들어짐**), 없으면 `MAILFOLD_MASTER_KEY` 환경 변수나 `data/master.key` 파일에 둡니다.
   - `.env`의 계정은 "파일 설정 (.env)"으로 보이고 화면에서 바꾸지 않습니다(그대로 동작). 같은 ID가 .env와 저장소에 함께 있으면 시작하지 않습니다.
+  - "저장소로 옮기기"를 누르면 같은 ID로 저장소에 옮깁니다(메일 목록·작업 기록 이어짐). `.env`는 고치지 않고 지울 줄만 알려 주며, 그 줄이 남아 있어도 옮긴 쪽을 씁니다.
   - 삭제하면 저장한 비밀번호·메일 목록 cache·닉네임 설정을 지우고 작업 기록은 남깁니다. 메일 서버의 메일은 건드리지 않습니다. 지운 ID는 다시 쓰지 않습니다.
   - 계정 관리 기록은 `data/account-events.jsonl`(무엇을 했는지만, 값 없음). 자세한 내용: [docs/design-accounts.md](docs/design-accounts.md) §9.
 - 모양: 글꼴은 IBM Plex Sans KR 한 가지(400·500·600, 숫자 폭 같음). 글꼴 파일은 `@fontsource/ibm-plex-sans-kr` 패키지(SIL Open Font License 1.1)에서

@@ -131,6 +131,7 @@ export function createApi(service: MailService, bulk: BulkService, settings: UiS
             const { id, ...rest } = x;
             return accounts.update(id, rest);
           },
+          "/api/accounts/migrate": (b: unknown) => accounts.migrate(parse(schemas.accountRef, b).id),
           "/api/accounts/remove": async (b: unknown) => {
             const x = parse(schemas.accountRef.extend({ confirm: z.string() }), b);
             if (x.confirm !== x.id) throw validationError("지울 계정 ID를 똑같이 적어 주세요.");

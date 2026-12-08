@@ -42,7 +42,7 @@ export interface AccountEvent {
   at: string;
   via: "web";
   account: string;
-  action: "add" | "update" | "disable" | "enable" | "remove";
+  action: "add" | "update" | "disable" | "enable" | "remove" | "migrate";
   fields?: string[];
 }
 
@@ -52,6 +52,8 @@ export interface AccountRuntime {
   reload(opts?: { purge?: string[] }): Promise<unknown>;
   jobsRunning(): boolean;
   event(e: AccountEvent): void;
+  /** 저장소로 옮겼는데 .env 줄이 남은 계정 ID */
+  shadowedEnvIds?(): string[];
 }
 
 export interface AccountManagerOptions {
@@ -99,9 +101,17 @@ export class AccountManager {
         passwordSet: true,
         active: true,
       }));
-    const stored = (this.store?.list() ?? []).map((a) => ({ ...publicStored(a), active: running.has(a.id) }));
+    const shadowed = new Set(this.opts.runtime?.shadowedEnvIds?.() ?? []);
+    const stored = (this.store?.list() ?? []).map((a) => ({
+      ...publicStored(a),
+      active: running.has(a.id),
+      ...(shadowed.has(a.id) ? { envLinesLeft: envKeysOf(a.id) } : {}),
+    }));
+    // 실행 중인 계정 순서(사이드바와 같음)대로, 꺼진 계정은 뒤에
+    const order = new Map(this.runtimeConfigs().map((c, i) => [c.id, i]));
+    const accounts = [...env, ...stored].sort((a, b) => (order.get(a.id) ?? 1e9) - (order.get(b.id) ?? 1e9));
     return {
-      accounts: [...env, ...stored],
+      accounts,
       store: this.store
         ? {
             available: true,
@@ -255,6 +265,42 @@ export class AccountManager {
     });
   }
 
+  /**
+   * .env 계정을 저장소로 옮기기: 같은 ID·설정·비밀번호로 암호화 저장소에 넣습니다. ID가 그대로라 메일 id·cache·기록이 이어집니다.
+   * .env 파일은 고치지 않습니다. 지울 줄(키 이름)만 알려 주고, 그 줄이 남아 있는 동안에도 저장소 쪽을 씁니다.
+   */
+  migrate(id: string) {
+    return this.serial(async () => {
+      const store = this.requireStore();
+      const cfg = this.runtimeConfigs().find((c) => c.id === id);
+      if (!cfg) throw notFoundError(`없는 계정입니다: ${id}`);
+      if (cfg.origin === "store") throw validationError(`${id}는 이미 계정 저장소에 있습니다.`);
+      if (store.get(id) || store.removedIds().includes(id)) throw validationError(`계정 저장소에 같은 ID(${id})가 이미 있거나 지운 기록이 있어 옮길 수 없습니다.`);
+      this.refuseWhileJobs();
+      const preset = presetById(cfg.provider);
+      const profile = cfg.profile ?? (cfg.strategy === "gmail" ? "gmail" : cfg.provider === "naver" ? "naver" : "generic");
+      const saved = await store.add({
+        id,
+        preset: preset ? preset.id : "custom",
+        profile,
+        label: cfg.providerLabel,
+        email: cfg.email,
+        login: cfg.user,
+        password: cfg.password,
+        imap: { host: cfg.imap.host, port: cfg.imap.port, security: cfg.imap.secure ? "tls" : "starttls" },
+        smtp: { host: cfg.smtp.host, port: cfg.smtp.port, security: cfg.smtp.secure ? "tls" : "starttls" },
+        ...(cfg.alias ? { alias: cfg.alias } : {}),
+        ...(cfg.name ? { displayName: cfg.name } : {}),
+        ...(cfg.trashFolder ? { folders: { trash: cfg.trashFolder } } : {}),
+        ...(cfg.limits ? { limits: cfg.limits } : {}),
+        fromEnv: true,
+      });
+      this.event({ account: id, action: "migrate" });
+      await this.opts.runtime?.reload();
+      return { account: { ...publicStored(saved), active: this.isRunning(id) }, removeFromEnv: envKeysOf(id) };
+    });
+  }
+
   // ───────────── 내부 ─────────────
 
   private runCheck(cfg: AccountConfig, allowPrivateHost: boolean) {
@@ -309,6 +355,12 @@ export class AccountManager {
     this.lock = p.catch(() => undefined);
     return p;
   }
+}
+
+/** .env에서 이 계정을 이루는 키 이름 (값은 읽지 않음) */
+function envKeysOf(id: string): string[] {
+  const p = id.toUpperCase();
+  return [`${p}_EMAIL`, `${p}_PASSWORD`, `${p}_LOGIN`];
 }
 
 function failures(c: AccountCheck): string {

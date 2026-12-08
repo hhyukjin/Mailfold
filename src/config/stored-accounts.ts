@@ -52,6 +52,8 @@ export const StoredAccountSchema = z
     allowPrivateHost: z.boolean().optional(),
     capabilities: z.object({ checkedAt: z.string(), list: z.array(z.string()) }).strict().optional(),
     disabled: z.boolean().optional(),
+    /** .env 계정을 옮겨 온 것: .env에 같은 ID 줄이 남아 있어도 이쪽을 씁니다 (docs/design-accounts.md §9.4) */
+    fromEnv: z.boolean().optional(),
     createdAt: z.string(),
     updatedAt: z.string(),
   })

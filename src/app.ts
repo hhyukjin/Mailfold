@@ -140,6 +140,7 @@ export async function createApp(opts: AppOptions = {}): Promise<App> {
       reload,
       jobsRunning: () => bulk.listJobs().some((j) => j.status === "running"),
       event: events,
+      shadowedEnvIds: () => source.shadowedEnvIds?.() ?? [],
     },
   });
   return {
