@@ -455,6 +455,9 @@ claude.ai 커넥터의 tool 실행 제한 시간은 약 300초이고 결과 크�
 // 3) search_messages
 input:  { filter: Filter, order?: "date_desc" | "date_asc", limit?: 1..100 = 20, cursor?: string }   // 크기순 정렬은 필요해지면 추가
 output: { total: number, items: MessageSummary[], nextCursor?: string, partial?: { account, error }[] }
+// 쪽 넘김: cursor는 폴더마다 "UID 순서로 앞에서 몇 통 썼는지"만 담습니다. 각 폴더를 UID 순서대로 꺼내며 폴더끼리는
+// 맨 앞 메일의 날짜로 합칩니다(k-way 병합). 날짜는 예전인데 UID가 큰 메일(휴지통에서 되돌린 메일)은 다시 들어온 자리에
+// 나오고, 쪽을 넘겨도 중복·누락이 없습니다 (2026-12-08 고침, test/integration/search-paging.test.ts).
 
 // 4) get_message
 input:  { id: MessageRef, maxChars?: 500..20000 = 4000, includeHeaders?: boolean }

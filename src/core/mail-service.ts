@@ -142,9 +142,14 @@ export class MailService {
     const cursor = decodeCursor(opts.cursor, filter, order);
     const consumed = cursor?.consumed ?? {};
 
-    // 폴더마다 다음 후보를 limit개씩 가져와 날짜순으로 합칩니다.
-    // 한 폴더 안에서는 UID 순서 ≈ 도착 순서라는 IMAP 특성을 이용합니다.
-    const candidates: MessageSummary[] = [];
+    // 쪽 넘김 (docs/architecture.md §8.3 search_messages):
+    // cursor는 폴더마다 "UID 순서로 앞에서 몇 통을 썼는지"만 기억합니다. 그래서 각 폴더는 반드시 UID 순서의 앞부분부터
+    // 차례로 꺼내야 중복·누락이 없습니다. 폴더마다 다음 후보 limit통(UID 순서)을 읽고, 각 폴더의 맨 앞 메일끼리만
+    // 날짜를 비교해 하나씩 꺼내는 k-way 병합을 합니다.
+    // 대부분은 UID 순서 = 도착 순서라 결과가 날짜순과 같고, 날짜는 예전인데 UID가 큰 메일(휴지통에서 되돌린 메일 등)은
+    // 날짜 자리가 아니라 UID 자리(= 다시 들어온 시점)에 나옵니다. 폴더 전체의 날짜를 읽지 않으므로 비용은 전과 같습니다.
+    type Stream = { key: string; base: number; uids: number[]; byUid: Map<number, MessageSummary>; pos: number };
+    const streams: Stream[] = [];
     await Promise.all(
       this.groupByAccount(results).map(async ([provider, rs]) => {
         for (const r of rs) {
@@ -154,7 +159,9 @@ export class MailService {
           const next = ordered.slice(used, used + limit);
           if (next.length === 0) continue;
           try {
-            candidates.push(...(await provider.fetchSummaries(r.folder, r.uidValidity, next)));
+            const got = await provider.fetchSummaries(r.folder, r.uidValidity, next);
+            const byUid = new Map(got.map((m) => [decodeMessageRef(m.id).uid, m] as const));
+            streams.push({ key, base: used, uids: next, byUid, pos: 0 });
           } catch (e) {
             partial.push(toPartial(provider.account.id, e));
           }
@@ -162,15 +169,35 @@ export class MailService {
       }),
     );
 
-    const cmp = (a: MessageSummary, b: MessageSummary) =>
-      order === "date_desc" ? b.date.localeCompare(a.date) || b.id.localeCompare(a.id) : a.date.localeCompare(b.date) || a.id.localeCompare(b.id);
-    candidates.sort(cmp);
-    const items = candidates.slice(0, limit);
+    const newer = (a: MessageSummary, b: MessageSummary) => {
+      const c = order === "date_desc" ? b.date.localeCompare(a.date) || b.id.localeCompare(a.id) : a.date.localeCompare(b.date) || a.id.localeCompare(b.id);
+      return c < 0;
+    };
+    /** 그 사이 지워져 요약이 없는 UID는 건너뜁니다 (cursor 위치에는 포함). */
+    const head = (s: Stream) => {
+      while (s.pos < s.uids.length && !s.byUid.has(s.uids[s.pos]!)) s.pos++;
+      return s.pos < s.uids.length ? s.byUid.get(s.uids[s.pos]!) : undefined;
+    };
+    const items: MessageSummary[] = [];
+    while (items.length < limit) {
+      let best: Stream | undefined;
+      let bestMsg: MessageSummary | undefined;
+      for (const s of streams) {
+        const m = head(s);
+        if (m && (!bestMsg || newer(m, bestMsg))) {
+          best = s;
+          bestMsg = m;
+        }
+      }
+      if (!best || !bestMsg) break;
+      items.push(bestMsg);
+      best.pos++;
+    }
 
     const nextConsumed = { ...consumed };
-    for (const m of items) {
-      const key = folderKey(m);
-      nextConsumed[key] = (nextConsumed[key] ?? 0) + 1;
+    for (const s of streams) {
+      head(s); // 꺼낸 메일 바로 뒤의 지워진 UID도 지나감
+      if (s.pos > 0) nextConsumed[s.key] = s.base + s.pos;
     }
     const used = Object.values(nextConsumed).reduce((a, b) => a + b, 0);
     const nextCursor = used < total && items.length > 0 ? encodeCursor(filter, order, nextConsumed) : undefined;
